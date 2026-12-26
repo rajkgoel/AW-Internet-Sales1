@@ -1,0 +1,4 @@
+# Downloaded PDFs, extracted images and the Milvus Lite database are rebuilt by the pipeline
+data/
+__pycache__/
+.ipynb_checkpoints/

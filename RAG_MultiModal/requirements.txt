@@ -1,0 +1,31 @@
+# PharmaLens - multi-modal RAG over FDA drug labels (DailyMed)
+#
+# Install into the workspace venv:
+#   .venv\Scripts\python.exe -m pip install -r RAG_MultiModal\requirements.txt
+
+# Notebook support
+ipykernel
+ipywidgets
+
+# Data download (truststore: use the OS certificate store behind corporate proxies)
+requests
+truststore
+
+# PDF parsing: text, tables, embedded images and page renders (later milestones)
+pymupdf>=1.24
+
+# Embeddings + vector store
+sentence-transformers
+pymilvus
+# milvus-lite listed directly: the pymilvus[milvus-lite] extra installs nothing on Windows
+milvus-lite>=3.2.1
+
+# Local vision-language model (Qwen3-VL) on CPU
+torch
+transformers>=4.57
+accelerate
+pillow
+
+# Evaluation and tracing (milestone 5)
+opik
+tqdm

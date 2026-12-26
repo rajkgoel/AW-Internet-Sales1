@@ -29,3 +29,6 @@ pillow
 # Evaluation and tracing (milestone 5)
 opik
 tqdm
+
+# Tests (python -m pytest)
+pytest

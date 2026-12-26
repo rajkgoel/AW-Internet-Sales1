@@ -36,6 +36,21 @@ From this folder, using the workspace venv:
 
 Or open [PharmaLens.ipynb](PharmaLens.ipynb).
 
+## Tests
+
+```powershell
+..\.venv\Scripts\python.exe -m pytest                 # everything
+..\.venv\Scripts\python.exe -m pytest -m "not pdf and not retrieval"   # fast unit tests only
+```
+
+| File | What it checks | Needs |
+|---|---|---|
+| `tests/test_outline.py` | heading rules and section paths, with hand-made lines | nothing |
+| `tests/test_pdfs.py` | every label: contents page vs headings found, chunk invariants, known sections, fixed bugs | downloaded PDFs |
+| `tests/test_retrieval.py` | questions return the expected section; filters; known weaknesses (xfail) | built index |
+
+Rebuild the index after parser changes before running the retrieval tests.
+
 ## Model access on the IPD network
 
 The corporate proxy blocks huggingface.co, so models cannot be downloaded there.

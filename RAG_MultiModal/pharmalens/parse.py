@@ -274,41 +274,53 @@ class _Outline:
 
 # ---------------------------------------------------------------- public API
 
-def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic") -> list[Chunk]:
-    profile = PROFILES[profile] if isinstance(profile, str) else profile
-    pdf = pymupdf.open(path)
+def _walk(pdf, profile: Profile):
+    """Yield (page_no, line, kind, section) for every line of the document, in order.
+
+    kind is "landmark" or "numbered" when the line is a heading, "wrap" when it is the
+    wrapped tail of the heading above it, else None. section is the outline *after*
+    the line. The outline carries over pages, so a section continuing on the next
+    page keeps its full path. parse_pdf and the tests both build on this.
+    """
     outline = _Outline(profile, _body_size(pdf))
-    chunks: list[Chunk] = []
     for pno, page in enumerate(pdf, start=1):
-        # Group the page's lines by section, so a chunk never straddles a heading.
-        # The outline carries over pages, so a section continuing on the next page
-        # keeps its full path.
-        groups: list[tuple[Section, list[str]]] = [(outline.section(), [])]
         after_heading = False
         for line in _page_lines(page):
             if after_heading and outline.extend_title(line):
-                groups[-1] = (outline.section(), groups[-1][1])   # same group, longer title
+                kind = "wrap"
             else:
                 kind = outline.feed(line)
-                if kind:
-                    groups.append((outline.section(), []))
-                after_heading = kind is not None     # the next line may be the title's wrapped tail
-                if line is BLANK:
-                    after_heading = False
-            groups[-1][1].append(line.text)
-        for sec, lines in groups:
-            if sec.skip or (profile.detect_toc and _looks_like_toc(lines)):
-                continue
-            body = _clean("\n".join(lines))
-            if len(body) < config.MIN_CHUNK_CHARS:      # e.g. a bare heading at the bottom of a page
-                continue
-            for piece in _split(body, config.CHUNK_CHARS, config.CHUNK_OVERLAP):
-                chunks.append(Chunk(
-                    id=f"{doc_id}-p{pno}-{len(chunks)}",
-                    doc=doc_id, page=pno, section=sec.path,
-                    section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
-                    text=piece, source=source,
-                ))
+                after_heading = kind is not None and line is not BLANK   # next line may be the title's tail
+            yield pno, line, kind, outline.section()
+
+
+def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic") -> list[Chunk]:
+    profile = PROFILES[profile] if isinstance(profile, str) else profile
+    pdf = pymupdf.open(path)
+
+    # Group lines by (page, section), so a chunk never straddles a heading or a page.
+    groups: list[list] = []          # [page_no, Section, [line texts]]
+    for pno, line, kind, sec in _walk(pdf, profile):
+        if not groups or groups[-1][0] != pno or kind in ("landmark", "numbered"):
+            groups.append([pno, sec, []])
+        elif kind == "wrap":
+            groups[-1][1] = sec      # same group, longer title
+        groups[-1][2].append(line.text)
+
+    chunks: list[Chunk] = []
+    for pno, sec, lines in groups:
+        if sec.skip or (profile.detect_toc and _looks_like_toc(lines)):
+            continue
+        body = _clean("\n".join(lines))
+        if len(body) < config.MIN_CHUNK_CHARS:      # e.g. a bare heading at the bottom of a page
+            continue
+        for piece in _split(body, config.CHUNK_CHARS, config.CHUNK_OVERLAP):
+            chunks.append(Chunk(
+                id=f"{doc_id}-p{pno}-{len(chunks)}",
+                doc=doc_id, page=pno, section=sec.path,
+                section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
+                text=piece, source=source,
+            ))
     return chunks
 
 

@@ -5,7 +5,8 @@ on real labels in the milestone 2 survey (None = a cell covered by a spanning ce
 """
 from pharmalens.parse import Section
 from pharmalens.tables import (Table, column_labels, find_caption, header_rows, merge_continuations,
-                               problems, render, row_sentences, stacked_cells)
+                               problems, render, row_sentences, short_caption, stacked_cells,
+                               strip_shared_prefix)
 
 S61 = Section("Full Prescribing Information > 6 ADVERSE REACTIONS > 6.1 Clinical Trials Experience",
               "Full Prescribing Information", "6.1", "6")
@@ -196,11 +197,30 @@ def test_label_rows_inside_a_numeric_table_name_the_columns_below_them():
             ["Headache", "9 (5.1)", "7 (3.9)"]]
     assert row_sentences(labels, body) == [
         "", "",
-        "Monotherapy - Nasopharyngitis: Number of Patients (%) JANUVIA 100 mg N = 443 23 (5.2); "
-        "Number of Patients (%) Placebo N = 363 12 (3.3)",
+        "Monotherapy - Nasopharyngitis: JANUVIA 100 mg N = 443 23 (5.2); Placebo N = 363 12 (3.3)",
         "",
-        "With Pioglitazone - Headache: Number of Patients (%) JANUVIA + Pioglitazone 9 (5.1); "
-        "Number of Patients (%) Placebo + Pioglitazone 7 (3.9)"]
+        "With Pioglitazone - Headache: JANUVIA + Pioglitazone 9 (5.1); Placebo + Pioglitazone 7 (3.9)"]
+
+
+def test_shared_leading_words_of_column_labels_are_dropped():
+    assert strip_shared_prefix(["Number of Patients (%) JANUVIA", "Number of Patients (%) Placebo"]) == \
+        ["JANUVIA", "Placebo"]
+    assert strip_shared_prefix(["JANUVIA 100 mg", "JANUVIA 50 mg"]) == ["100 mg", "50 mg"]
+    # Kept whole when nothing is shared, when a label would become empty, or for one column.
+    assert strip_shared_prefix(["JANUVIA", "Placebo"]) == ["JANUVIA", "Placebo"]
+    assert strip_shared_prefix(["Placebo", "Placebo N = 363"]) == ["Placebo", "Placebo N = 363"]
+    assert strip_shared_prefix(["Number of Patients"]) == ["Number of Patients"]
+    assert strip_shared_prefix(["", "N = 1", "N = 2"]) == ["", "1", "2"]
+
+
+def test_long_captions_are_shortened_for_embedding_only():
+    cap = "Table 1: " + "Placebo-Controlled Clinical Studies of JANUVIA " * 6
+    assert len(short_caption(cap)) <= 120
+    assert cap.startswith(short_caption(cap))
+    assert short_caption("Table 2: Hypoglycemia") == "Table 2: Hypoglycemia"
+    [(text, search)] = render(table(AE, caption=cap), 2000)
+    assert text.startswith(cap)                          # stored whole
+    assert search.splitlines()[0] == short_caption(cap)  # embedded short
 
 
 def test_text_tables_have_no_label_rows():
@@ -222,7 +242,8 @@ def test_render_gives_caption_markdown_and_row_sentences():
     assert lines[1].startswith("| ") and "Placebo" in lines[1]
     assert lines[2].startswith("|---|")
     assert "| Nasopharyngitis | 23 (5.2) | 12 (3.3) |" in lines
-    assert "Nasopharyngitis: Number of Patients (%) JANUVIA 100 mg N = 443 23 (5.2)" in search
+    assert "Nasopharyngitis: JANUVIA 100 mg N = 443 23 (5.2); Placebo N = 363 12 (3.3)" in search
+    assert "Number of Patients (%) JANUVIA 100 mg N = 443" in text    # markdown keeps the full header
     assert search.startswith("Table 1: AEs")
 
 

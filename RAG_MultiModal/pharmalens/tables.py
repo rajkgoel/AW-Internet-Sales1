@@ -27,7 +27,8 @@ BARE_NUMBER = re.compile(r"^[-\u2212\u2013+]?\d[\d,]*(?:\.\d+)?%?$")   # "7.9", 
 ARM_SIZE = re.compile(r"\b[nN]\s*=\s*\d")                             # "n=224", "N = 176"
 RANGE = re.compile(r"\d%?\s+(?:to|and|or)\s+[-\u2212+]?\d")          # "-7.0% to +3.1%": one value, not two
 MAX_CELL_CHARS = 500           # a longer cell is a page or box frame drawn around text (BYETTA p7)
-MAX_LABEL_CHARS = 150          # column labels are cut here, so a header never fills a piece
+SEARCH_CAPTION_CHARS = 120     # caption length used in the embedded text
+MAX_LABEL_CHARS = 150         # column labels are cut here, so a header never fills a piece
 LABEL_MAX_CHARS = 50          # longer cells are sentences (data), never column labels
 LEADING_NUMBER = re.compile(r"^[-\u2212\u2013+(<>\u2264\u2265]?\s*\d")  # "23 (5.2)", "-0.7", "(12)", "<1"
 
@@ -262,10 +263,37 @@ def row_sentences(labels: list[str], body: list[list[str]]) -> list[str]:
             continue
         in_labels = False
         cols = [f"{lab} {s}".strip() for lab, s in zip(labels, sub)]
+        cols = cols[:1] + strip_shared_prefix(cols[1:])
         pairs = [f"{lab} {val}".strip() for lab, val in zip(cols[1:], cells[1:]) if val]
         name = f"{group} - {cells[0]}" if group and cells[0] else (cells[0] or group)
         out.append(f"{name}: {'; '.join(pairs)}" if name else "; ".join(pairs))
     return out
+
+
+def strip_shared_prefix(labels: list[str]) -> list[str]:
+    """Drop the leading words every value column shares ("Number of Patients (%)
+    JANUVIA 100 mg" / "Number of Patients (%) Placebo" -> "JANUVIA 100 mg" / "Placebo").
+
+    A spanning header repeated in every row sentence dilutes the embedding; the
+    stored markdown keeps it. Labels are kept whole if stripping would empty one.
+    """
+    words = [lab.split() for lab in labels if lab]
+    if len(words) < 2:
+        return labels
+    n = 0
+    while all(len(w) > n for w in words) and len({w[n] for w in words}) == 1:
+        n += 1
+    if n == 0 or any(len(w) == n for w in words):
+        return labels
+    return [" ".join(lab.split()[n:]) if lab else lab for lab in labels]
+
+
+def short_caption(caption: str, limit: int = SEARCH_CAPTION_CHARS) -> str:
+    """The caption cut at a word boundary, for embedding: a long caption would
+    outweigh the table's rows in the vector. The stored text keeps it whole."""
+    if len(caption) <= limit:
+        return caption
+    return caption[:limit].rsplit(" ", 1)[0]
 
 
 def _mostly_numbers(body: list[list[str]]) -> bool:
@@ -311,6 +339,6 @@ def render(t: Table, max_chars: int) -> list[tuple[str, str]]:
         lines = [sentences[i] for i in idx if sentences[i]]
         if not lines:   # only group/label rows in this piece: embed their words
             lines = [" ".join(c for c in body[i] if c) for i in idx]
-        search = "\n".join([cap] * bool(cap) + [line for line in lines if line]) or md
+        search = "\n".join([short_caption(cap)] * bool(cap) + [line for line in lines if line]) or md
         pieces.append((text[:max_chars], search))
     return pieces

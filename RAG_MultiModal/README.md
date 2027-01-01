@@ -12,7 +12,7 @@ Qwen3-VL vision-language model.
 | # | Milestone | Status |
 |---|---|---|
 | 1 | Text RAG: parse PDFs into section-aware chunks, embed, retrieve, answer with citations | Retrieval done; answers wait on the model download (see below) |
-| 2 | Tables: extract tables, store as markdown and summaries | Code done: table chunks (markdown + row sentences); tables the detector garbles stay text |
+| 2 | Tables: extract tables, store as markdown and summaries | Done: table chunks (markdown + row sentences); tables the detector garbles stay text |
 | 3 | Images: caption figures with the VLM, CLIP-embed page images, pass page images at answer time | |
 | 4 | Hybrid keyword + vector search, metadata filters, re-ranking | |
 | 5 | Evaluation: ~50 Q/A pairs, retrieval hit rate and answer correctness in Opik | |

@@ -79,9 +79,15 @@ def test_chunk_invariants(doc):
     assert cs
     assert len({c.id for c in cs}) == len(cs), "chunk ids must be unique"
     for c in cs:
-        assert config.MIN_CHUNK_CHARS <= len(c.text) <= config.CHUNK_CHARS, c.id
+        assert c.kind in ("text", "table"), c.id
+        if c.kind == "text":
+            assert config.MIN_CHUNK_CHARS <= len(c.text) <= config.CHUNK_CHARS, c.id
+        else:
+            assert 0 < len(c.text) <= config.TABLE_CHUNK_CHARS, c.id
+            assert c.search_text, c.id
+            assert c.part not in PROFILE.no_table_parts, f"table chunk in {c.part}: {c.id}"
         assert c.section.startswith(c.part), c.id
-        assert c.part != "Contents", "the contents page must not be chunked"
+        assert c.part not in ("Contents", "Product Data"), f"skipped part was chunked: {c.part}"
         if c.section_no:
             assert c.top_no == c.section_no.split(".")[0], c.id
 
@@ -108,6 +114,8 @@ def test_no_section_title_is_a_measurement(doc):
     ("RYBELSUS", "Full Prescribing Information > 6 ADVERSE REACTIONS > 6.2 Postmarketing Experience"),
     ("AFREZZA", "Highlights > WARNING: RISK OF ACUTE BRONCHOSPASM IN PATIENTS WITH CHRONIC LUNG DISEASE"),
     ("LANTUS", "Instructions for Use > Step 3: Do a safety test"),
+    ("LANTUS", "Instructions for Use > Storing the LANTUS Solostar Pen"),
+    ("LANTUS", "Package Label"),
     ("MOUNJARO", "Instructions for Use > Step 1 Choose your injection site"),
 ])
 def test_known_section_exists(doc, path):
@@ -134,3 +142,54 @@ def test_fixed_bugs_stay_fixed(doc, fragment):
     if doc not in MANIFEST:
         pytest.skip(f"{doc} not downloaded")
     assert not [p for p in section_paths(doc) if fragment in p]
+
+
+# ------------------------------------------------------------ tables (milestone 2)
+# Cases from the table survey of JANUVIA, JARDIANCE, MOUNJARO and LANTUS.
+
+def tables_of(doc: str) -> list:
+    if doc not in MANIFEST:
+        pytest.skip(f"{doc} not downloaded")
+    return [c for c in chunks(doc) if c.kind == "table"]
+
+
+@pytest.mark.parametrize("doc", ["JANUVIA", "JARDIANCE", "MOUNJARO", "LANTUS"])
+def test_surveyed_labels_have_table_chunks(doc):
+    assert len(tables_of(doc)) >= 5
+
+
+def test_table_chunk_has_caption_section_and_rows():
+    t1 = [c for c in tables_of("JANUVIA") if c.text.startswith("Table 1:")]
+    assert t1, "JANUVIA Table 1 not found"
+    assert t1[0].section == "Full Prescribing Information > 6 ADVERSE REACTIONS > 6.1 Clinical Trials Experience"
+    assert "Nasopharyngitis" in t1[0].text
+    assert "Nasopharyngitis:" in t1[0].search_text
+
+
+def test_table_content_is_not_also_in_the_text_chunks():
+    # A value from JANUVIA Table 1's nasopharyngitis row.
+    assert tables_of("JANUVIA")
+    assert not [c.id for c in chunks("JANUVIA") if c.kind == "text" and "23 (5.2)" in c.text]
+
+
+@pytest.mark.parametrize("doc, captions", [
+    ("JANUVIA", ["Table 4:", "Table 5:", "Table 6:"]),
+    ("LANTUS", ["Table 2:", "Table 3:", "Table 10:"]),   # Table 11 has merged columns: left as text
+])
+def test_known_captions_are_found(doc, captions):
+    texts = [c.text for c in tables_of(doc)]
+    for cap in captions:
+        assert any(t.startswith(cap) for t in texts), cap
+
+
+def test_table_split_across_pages_is_merged():
+    # MOUNJARO Table 1: header row at the bottom of page 10, body on page 11.
+    t1 = [c for c in tables_of("MOUNJARO") if c.text.startswith("Table 1:")]
+    assert t1, "MOUNJARO Table 1 not found"
+    assert t1[0].page == 10
+    assert "Nausea" in t1[0].text
+
+
+def test_table_with_merged_columns_is_left_as_text():
+    # MOUNJARO Table 5: four drug arms collapsed into one column by the detector.
+    assert not [c.id for c in tables_of("MOUNJARO") if c.text.startswith("Table 5:")]

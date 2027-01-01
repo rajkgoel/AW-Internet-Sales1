@@ -77,22 +77,33 @@ def test_cross_label_question_returns_several_labels():
 
 def test_results_carry_citation_fields():
     h = hits("recommended dose", k=1, doc="JANUVIA")[0]
-    for field in ("doc", "page", "section", "section_no", "top_no", "part", "text", "source"):
+    for field in ("doc", "page", "section", "section_no", "top_no", "part", "kind", "text", "source"):
         assert field in h
     assert h["source"].startswith("https://dailymed.nlm.nih.gov/")
 
 
+def test_kind_filter_returns_only_tables():
+    results = hits("adverse reactions compared with placebo", k=10, doc="JANUVIA", kind="table")
+    assert results
+    assert {h["kind"] for h in results} == {"table"}
+
+
+def test_table_question_finds_the_table():
+    # Milestone 2: the incidence numbers live in a table chunk.
+    results = hits("percentage of patients with nasopharyngitis on JANUVIA versus placebo", k=5, doc="JANUVIA")
+    assert any(h["kind"] == "table" and "Nasopharyngitis" in h["text"] for h in results), sections(results)
+
+
 # ------------------------------------------------------------ known weaknesses
 
-@pytest.mark.xfail(strict=False, reason="storage text sits under bold heading 'Storing the LANTUS "
-                                        "SoloStar Pen', which is not detected (lands in Step 6)")
 def test_lantus_pen_storage_has_its_own_section():
+    # Was a known weakness: storage text sat under "Step 6". Fixed by the -ing topic rule.
     results = hits("how should I store unopened insulin pens", k=3, doc="LANTUS")
     assert any("Storing" in s for s in sections(results)), sections(results)
 
 
-@pytest.mark.xfail(strict=False, reason="vector search is weak on 'NDC'; product data tables crowd out "
-                                        "section 16 (fix: hybrid search / drop product tables)")
+@pytest.mark.xfail(strict=False, reason="vector search is weak on exact terms like 'NDC', even with the "
+                                        "product data tables dropped; to fix with hybrid search (milestone 4)")
 def test_package_sizes_come_from_how_supplied():
     results = hits("NDC package sizes available", k=3, doc="VICTOZA")
     assert any("16 HOW SUPPLIED" in s for s in sections(results)), sections(results)

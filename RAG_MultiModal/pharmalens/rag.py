@@ -11,7 +11,8 @@ SYSTEM = (
     "You answer questions about FDA drug labels using ONLY the numbered context passages. "
     "Cite every fact with its passage number in square brackets, e.g. [2]. "
     "If the context does not contain the answer, say you could not find it in the labels. "
-    "Be concise and quote doses and numbers exactly."
+    "Be concise and quote doses and numbers exactly. "
+    "Passages marked 'table' are markdown tables: read each value under its column header."
 )
 
 
@@ -23,7 +24,8 @@ def _guess_drug(question: str) -> str | None:
 
 def build_prompt(question: str, passages: list[dict]) -> list[dict]:
     context = "\n\n".join(
-        f"[{i}] ({p['doc']}, page {p['page']}, section {p['section']})\n{p['text']}"
+        f"[{i}] ({p['doc']}, page {p['page']}, section {p['section']}"
+        f"{', table' if p.get('kind') == 'table' else ''})\n{p['text']}"
         for i, p in enumerate(passages, start=1)
     )
     return [

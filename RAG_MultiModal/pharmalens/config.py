@@ -27,6 +27,11 @@ CHUNK_OVERLAP = 200
 MIN_CHUNK_CHARS = 80          # shorter groups (bare headings) are dropped
 TOP_K = 5
 
+# --- Tables (milestone 2) --------------------------------------------------
+FIND_TABLES = True            # False = text chunks only (faster, as in milestone 1)
+TABLE_CHUNK_CHARS = 2000      # a table larger than this is split by rows, header repeated
+TABLE_CACHE_DIR = DATA_DIR / "tables"   # find_tables() is slow; results are cached per PDF
+
 # --- Collections ----------------------------------------------------------
 TEXT_COLLECTION = "label_text"
 

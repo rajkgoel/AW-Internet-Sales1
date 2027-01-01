@@ -10,7 +10,7 @@ from sentence_transformers import SentenceTransformer
 from . import config
 from .parse import Chunk, embed_text, parse_all
 
-OUTPUT_FIELDS = ["doc", "page", "section", "section_no", "top_no", "part", "text", "source"]
+OUTPUT_FIELDS = ["doc", "page", "section", "section_no", "top_no", "part", "kind", "text", "source"]
 
 
 @lru_cache(maxsize=1)
@@ -37,6 +37,7 @@ def _create_collection(name: str) -> None:
     schema.add_field("section_no", DataType.VARCHAR, max_length=24)   # deepest number, "5.1"
     schema.add_field("top_no", DataType.VARCHAR, max_length=8)        # top-level number, "5"
     schema.add_field("part", DataType.VARCHAR, max_length=128)        # e.g. "Medication Guide"
+    schema.add_field("kind", DataType.VARCHAR, max_length=16)         # "text" or "table"
     schema.add_field("text", DataType.VARCHAR, max_length=4096)
     schema.add_field("source", DataType.VARCHAR, max_length=256)
     idx = c.prepare_index_params()
@@ -54,7 +55,7 @@ def build_text_index(chunks: list[Chunk] | None = None) -> int:
     rows = [
         {"id": c.id, "vector": v.tolist(), "doc": c.doc, "page": c.page,
          "section": c.section[:512], "section_no": c.section_no, "top_no": c.top_no,
-         "part": c.part[:128], "text": c.text[:4096], "source": c.source}
+         "part": c.part[:128], "kind": c.kind, "text": c.text[:4096], "source": c.source}
         for c, v in zip(chunks, vectors)
     ]
     client().insert(config.TEXT_COLLECTION, rows)
@@ -68,8 +69,10 @@ def _loaded(name: str) -> bool:
 
 
 def search(query: str, k: int = config.TOP_K, doc: str | None = None,
-           top_no: str | int | None = None, part: str | None = None) -> list[dict]:
-    """Vector search, optionally restricted to one document, top-level section and/or part.
+           top_no: str | int | None = None, part: str | None = None,
+           kind: str | None = None) -> list[dict]:
+    """Vector search, optionally restricted to one document, top-level section, part
+    and/or chunk kind ("text" or "table").
 
     top_no=5 keeps only chunks under the document's section 5 (5, 5.1, 5.2, ...).
     """
@@ -82,6 +85,8 @@ def search(query: str, k: int = config.TOP_K, doc: str | None = None,
         filters.append(f'top_no == "{top_no}"')
     if part:
         filters.append(f'part == "{part}"')
+    if kind:
+        filters.append(f'kind == "{kind}"')
     hits = client().search(
         config.TEXT_COLLECTION,
         data=[qv.tolist()],

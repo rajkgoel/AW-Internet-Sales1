@@ -199,12 +199,18 @@ def test_highlights_heading_only_bold_and_only_in_highlights():
     ("JANUVIA (jah-NEW-vee-ah) Medication Guide ®", "Medication Guide"),
     ("PATIENT INFORMATION LANTUS (LAN-tus) ®", "Patient Information"),
     ("PRINCIPAL DISPLAY PANEL - 10 mL Vial Carton", "Package Label"),
-    ("Product Information", "Package Label"),
 ])
 def test_patient_document_and_package_titles(title, part):
     ol = fpi()
     assert ol.feed(H(title)) == "landmark"
     assert ol.section().part == part
+    assert not ol.section().skip
+
+
+def test_product_data_tables_are_skipped():
+    ol = outline(FDA_LABEL, H("PRINCIPAL DISPLAY PANEL - 3 mL Pen Carton"))
+    assert ol.feed(H("Product Information")) == "landmark"
+    assert ol.section().part == "Product Data" and ol.section().skip
 
 
 @pytest.mark.parametrize("line", [
@@ -241,6 +247,33 @@ def test_steps_are_sections_in_instructions_for_use():
     ol = outline(FDA_LABEL, H("LANTUS INSTRUCTIONS FOR USE"))
     assert ol.feed(H("Step 3: Do a safety test")) == "landmark"
     assert ol.section().path == "Instructions for Use > Step 3: Do a safety test"
+
+
+@pytest.mark.parametrize("title", [
+    "Storing the LANTUS Solostar Pen",
+    "Caring for Your LANTUS SoloStar Pen",
+    "Throwing your pen away",
+])
+def test_ing_topics_are_sections_in_instructions_for_use(title):
+    ol = outline(FDA_LABEL, H("LANTUS INSTRUCTIONS FOR USE"))
+    assert ol.feed(H(title)) == "landmark"
+    assert ol.section().path == f"Instructions for Use > {title}"
+
+
+@pytest.mark.parametrize("line", [
+    "Before first use",                            # sub-point: stays inside its topic
+    "Handle your pen with care",                   # not an -ing word
+    "Storing your pen is easy.",                   # sentence
+    "Units of LANTUS in your pen:",                # label for what follows
+])
+def test_other_bold_lines_in_instructions_are_not_topics(line):
+    ol = outline(FDA_LABEL, H("LANTUS INSTRUCTIONS FOR USE"), H("Storing the LANTUS Solostar Pen"))
+    assert ol.feed(H(line)) is None
+    assert ol.section().path == "Instructions for Use > Storing the LANTUS Solostar Pen"
+
+
+def test_ing_topics_only_in_instructions_for_use():
+    assert outline(FDA_LABEL, H("JANUVIA Medication Guide")).feed(H("Storing JANUVIA tablets")) is None
 
 
 def test_generic_profile_has_no_fda_landmarks():

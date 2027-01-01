@@ -1,0 +1,316 @@
+"""Tables in PDFs -> table chunks (milestone 2).
+
+Steps, per document (parse.py drives them, because it knows the outline):
+  1. detect   PyMuPDF find_tables() on the pages where tables are wanted. Slow
+              (about 1 s a page), so results are cached in data/tables/<file>.json.
+  2. place    each table takes the section path and caption of the text above it.
+  3. merge    a table continued on the next page is joined to its first part.
+  4. check    tables the detector got wrong are rejected and their page text is kept
+              as ordinary text chunks. The worst case is merged columns: several
+              numbers stacked in one cell can no longer be matched to their column.
+  5. render   accepted tables become markdown (what the answer model reads) plus one
+              sentence per row (what gets embedded), split by rows into pieces that
+              each repeat the header.
+Nothing here is specific to FDA labels.
+"""
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CACHE_VERSION = 1
+
+# "Table 4:", "TABLE 12", "p Table 6:" (a stray footnote letter before it is allowed).
+CAPTION = re.compile(r"\b(?:Table|TABLE)\s+[A-Z]?\d+[A-Za-z]?\b")
+CAPTION_MAX_START = 3          # room for ")] " before it; "See Table 4 for ..." is a reference, not a caption
+BARE_NUMBER = re.compile(r"^[-\u2212\u2013+]?\d[\d,]*(?:\.\d+)?%?$")   # "7.9", "-0.7", "12%"
+ARM_SIZE = re.compile(r"\b[nN]\s*=\s*\d")                             # "n=224", "N = 176"
+RANGE = re.compile(r"\d%?\s+(?:to|and|or)\s+[-\u2212+]?\d")          # "-7.0% to +3.1%": one value, not two
+MAX_CELL_CHARS = 500           # a longer cell is a page or box frame drawn around text (BYETTA p7)
+MAX_LABEL_CHARS = 150          # column labels are cut here, so a header never fills a piece
+LABEL_MAX_CHARS = 50          # longer cells are sentences (data), never column labels
+LEADING_NUMBER = re.compile(r"^[-\u2212\u2013+(<>\u2264\u2265]?\s*\d")  # "23 (5.2)", "-0.7", "(12)", "<1"
+
+
+@dataclass
+class Table:
+    page: int                                   # 1-based, first page of the table
+    bbox: tuple[float, float, float, float]     # on the first page
+    rows: list[list[str | None]]                # raw cells; None = covered by a spanning cell
+    caption: str = ""
+    own_caption: bool = False                   # caption found next to this table (not inherited)
+    section: object = None                      # parse.Section
+    lines_above: int = 0                        # text lines between the table and the page top / previous table
+    lines_below: int = 0                        # text lines between the table and the page bottom / next table
+    text_above: list[str] = field(default_factory=list)   # those lines (when no other table is in between)
+    text_below: list[str] = field(default_factory=list)
+    areas: list[tuple[int, tuple]] = field(default_factory=list)   # (page, bbox) of every piece
+
+    def __post_init__(self):
+        if not self.areas:
+            self.areas = [(self.page, tuple(self.bbox))]
+
+    @property
+    def n_cols(self) -> int:
+        return max((len(r) for r in self.rows), default=0)
+
+
+# ---------------------------------------------------------------- 1. detect
+
+def detect(pdf, pages: list[int], cache_file: Path | None = None) -> list[Table]:
+    """Tables on the given 1-based pages, in page and top-to-bottom order.
+
+    The cache is per page and tied to the PDF's size and modification time, so
+    a re-downloaded PDF or a page not seen before is detected again.
+    """
+    src = Path(pdf.name)
+    stamp = {"version": CACHE_VERSION, "size": src.stat().st_size, "mtime": src.stat().st_mtime_ns}
+    cached: dict[str, list] = {}
+    if cache_file and cache_file.exists():
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if all(data.get(k) == v for k, v in stamp.items()):
+            cached = data["pages"]
+
+    todo = [p for p in pages if str(p) not in cached]
+    for p in todo:
+        found = []
+        for t in pdf[p - 1].find_tables().tables:
+            found.append({"bbox": list(t.bbox), "rows": t.extract()})
+        cached[str(p)] = found
+    if cache_file and todo:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps({**stamp, "pages": cached}), encoding="utf-8")
+
+    out = []
+    for p in pages:
+        for t in sorted(cached[str(p)], key=lambda t: t["bbox"][1]):
+            out.append(Table(page=p, bbox=tuple(t["bbox"]), rows=t["rows"]))
+    return out
+
+
+# ---------------------------------------------------------------- 2. caption
+
+def find_caption(lines_above: list[str], rows: list[list]) -> tuple[str, list[list]]:
+    """Caption from the last few lines above the table, else from its first row.
+
+    Returns (caption, rows); the first row is dropped when it was the caption.
+    The caption may wrap, so the "Table N" line and the lines after it are joined.
+    """
+    window = lines_above[-4:]
+    for i in range(len(window) - 1, -1, -1):
+        m = CAPTION.search(window[i])
+        if m and m.start() <= CAPTION_MAX_START:
+            return " ".join([window[i][m.start():]] + window[i + 1:])[:300].strip(), rows
+    if rows:
+        first = " ".join(_cell(c) for c in rows[0] if _cell(c))
+        m = CAPTION.search(first)
+        if m and m.start() <= CAPTION_MAX_START:
+            return first[m.start():][:300].strip(), rows[1:]
+    return "", rows
+
+
+# ---------------------------------------------------------------- 3. merge
+
+def merge_continuations(tables: list[Table], max_gap_lines: int = 3) -> list[Table]:
+    """Join a table that continues on the next page to the part before it.
+
+    A continuation: next page, no caption of its own, same number of columns,
+    same section, and (almost) no text between the two parts. A repeated header
+    row is dropped.
+
+    A caption can start at the bottom of the previous page while its table sits on
+    the next page ("Table 3: ... in a 5-Year Trial" / "of Adults with Type 2
+    Diabetes"). Then the table is a new one and takes that caption.
+    """
+    out: list[Table] = []
+    for t in tables:
+        prev = out[-1] if out else None
+        if prev and t.page == prev.areas[-1][0] + 1 and not t.own_caption:
+            tail_caption = find_caption(prev.text_below, [])[0]
+            if tail_caption:
+                t.caption = " ".join([tail_caption] + t.text_above)[:300].strip()
+                t.own_caption = True
+                out.append(t)
+                continue
+        if (prev and t.page == prev.areas[-1][0] + 1 and not t.own_caption
+                and prev.lines_below <= max_gap_lines and t.lines_above <= max_gap_lines
+                and prev.n_cols == t.n_cols and prev.section == t.section):
+            rows = t.rows
+            if rows and prev.rows and _norm(rows[0]) == _norm(prev.rows[0]):
+                rows = rows[1:]
+            prev.rows = prev.rows + rows
+            prev.areas = prev.areas + t.areas
+            prev.lines_below, prev.text_below = t.lines_below, t.text_below
+            continue
+        out.append(t)
+    return out
+
+
+# ---------------------------------------------------------------- 4. check
+
+def stacked_cells(rows: list[list]) -> int:
+    """Cells holding values of several columns, a sign the detector merged columns:
+    mostly bare numbers ("468 470 469 469", "0.4\\n0.4") or two group sizes
+    ("JARDIANCE 10 JARDIANCE 25 mg (n=224) mg (n=223)"). One value with its
+    confidence interval or percentage ("23 (5.2)", "-0.7 (-0.9, -0.6)") is fine."""
+    n = 0
+    for row in rows:
+        for c in row:
+            if not c or RANGE.search(str(c)):
+                continue
+            tokens = str(c).split()
+            bare = sum(bool(BARE_NUMBER.match(tok)) for tok in tokens)
+            if (bare >= 2 and bare / len(tokens) >= 0.6) or len(ARM_SIZE.findall(str(c))) >= 2:
+                n += 1
+    return n
+
+
+def problems(t: Table) -> list[str]:
+    """Why a table should not be trusted; empty when it is fine."""
+    cells = [c for r in t.rows for c in r]
+    filled = sum(1 for c in cells if c and str(c).strip()) / (len(cells) or 1)
+    issues = []
+    if len(t.rows) < 2:
+        issues.append("fewer than 2 rows")
+    if t.n_cols < 2:
+        issues.append("single column")
+    if filled < 0.5:
+        issues.append(f"mostly empty ({filled:.0%} filled)")
+    if stacked_cells(t.rows) >= 2:
+        issues.append("merged columns (several values stacked in one cell)")
+    longest = max((len(str(c)) for c in cells if c), default=0)
+    if longest > MAX_CELL_CHARS:
+        issues.append(f"a {longest}-character cell: a frame around text, not a table")
+    return issues
+
+
+# ---------------------------------------------------------------- 5. render
+
+def _cell(c) -> str:
+    return re.sub(r"\s+", " ", str(c or "").replace("\u00ad", "")).strip()
+
+
+def _norm(row: list) -> list[str]:
+    return [_cell(c).lower() for c in row]
+
+
+def header_rows(rows: list[list]) -> int:
+    """Rows at the top that label the columns. Always the first row; then up to two
+    more whose first cell is empty and whose other cells are labels, not numbers
+    ("| | Placebo | JANUVIA |" then "| | N = 176 | N = 179 |")."""
+    h = 1
+    while h < min(3, len(rows) - 1):
+        first = _cell(rows[h][0]) if rows[h] else ""
+        rest = [_cell(c) for c in rows[h][1:] if _cell(c)]
+        if first or not rest or any(BARE_NUMBER.match(c) for c in rest):
+            break
+        h += 1
+    return h
+
+
+def column_labels(head: list[list]) -> list[str]:
+    """One label per column from the header rows. A None cell is covered by a
+    spanning cell to its left ("Number of Patients (%)" over several columns)."""
+    filled = []
+    for row in head:
+        out, last = [], ""
+        for c in row:
+            last = last if c is None else _cell(c)
+            out.append(last)
+        filled.append(out)
+    labels = []
+    for j in range(max(len(r) for r in filled)):
+        parts: list[str] = []
+        for r in filled:
+            v = r[j] if j < len(r) else ""
+            if v and (not parts or parts[-1] != v):
+                parts.append(v)
+        labels.append(" ".join(parts))
+    return labels
+
+
+def row_sentences(labels: list[str], body: list[list[str]]) -> list[str]:
+    """One sentence per body row: "Nasopharyngitis: JANUVIA 100 mg 23 (5.2); Placebo 12 (3.3)".
+
+    A row with a single distinct value ("HbA1c (%)" spanning the table) is a group
+    heading: it prefixes the sentences of the rows under it.
+
+    In a table of numbers, a row of text labels inside the body ("Monotherapy |
+    JANUVIA 100 mg | Placebo", then "| N = 443 | N = 363") names the columns for
+    the rows under it, until the next such row.
+    """
+    numeric = _mostly_numbers(body)
+    out, group = [], ""
+    sub: list[str] = [""] * len(labels)     # column labels from rows inside the body
+    in_labels = False                        # the previous row was a label row
+    for cells in body:
+        values = [c for c in cells if c]
+        if not values:
+            out.append("")
+            continue
+        if len(set(values)) == 1 and (len(values) > 1 or cells[0]):
+            group = values[0]
+            out.append("")
+            continue
+        rest = [c for c in cells[1:] if c]
+        if numeric and rest and all(len(c) <= LABEL_MAX_CHARS and not LEADING_NUMBER.match(c) for c in rest):
+            row = (list(cells) + [""] * len(labels))[:len(labels)]
+            sub = [f"{s} {c}".strip() for s, c in zip(sub, row)] if in_labels else row
+            group = cells[0] or group
+            in_labels = True
+            out.append("")
+            continue
+        in_labels = False
+        cols = [f"{lab} {s}".strip() for lab, s in zip(labels, sub)]
+        pairs = [f"{lab} {val}".strip() for lab, val in zip(cols[1:], cells[1:]) if val]
+        name = f"{group} - {cells[0]}" if group and cells[0] else (cells[0] or group)
+        out.append(f"{name}: {'; '.join(pairs)}" if name else "; ".join(pairs))
+    return out
+
+
+def _mostly_numbers(body: list[list[str]]) -> bool:
+    """Is this a table of numbers? At least a third of the rows hold only numbers
+    in their value columns (all but the first)."""
+    rows = [[c for c in r[1:] if c] for r in body]
+    rows = [r for r in rows if r]
+    numeric = sum(all(LEADING_NUMBER.match(c) for c in r) for r in rows)
+    return bool(rows) and numeric / len(rows) >= 1 / 3
+
+
+def _md_row(cells: list[str]) -> str:
+    return "| " + " | ".join(c.replace("|", "/") for c in cells) + " |"
+
+
+def render(t: Table, max_chars: int) -> list[tuple[str, str]]:
+    """(text, search_text) pieces of at most ~max_chars, split by rows.
+
+    text is the caption plus a markdown table with the header repeated in every
+    piece; search_text is the caption plus one sentence per row.
+    """
+    h = header_rows(t.rows)
+    labels = [lab[:MAX_LABEL_CHARS] for lab in column_labels(t.rows[:h])]
+    body = [[_cell(c) for c in r] for r in t.rows[h:]]
+    sentences = row_sentences(labels, body)
+    head = _md_row(labels) + "\n" + "|" + "---|" * len(labels)
+
+    groups: list[list[int]] = [[]]
+    size = len(t.caption) + len(head) + 15
+    for i, cells in enumerate(body):
+        n = len(_md_row(cells)) + 1
+        if groups[-1] and size + n > max_chars:
+            groups.append([])
+            size = len(t.caption) + len(head) + 15
+        groups[-1].append(i)
+        size += n
+
+    pieces = []
+    for k, idx in enumerate(groups):
+        cap = t.caption + (" (continued)" if k and t.caption else "")
+        md = "\n".join([head] + [_md_row(body[i]) for i in idx])
+        text = f"{cap}\n{md}" if cap else md
+        lines = [sentences[i] for i in idx if sentences[i]]
+        if not lines:   # only group/label rows in this piece: embed their words
+            lines = [" ".join(c for c in body[i] if c) for i in idx]
+        search = "\n".join([cap] * bool(cap) + [line for line in lines if line]) or md
+        pieces.append((text[:max_chars], search))
+    return pieces

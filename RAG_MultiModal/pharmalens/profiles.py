@@ -35,6 +35,8 @@ class Profile:
     max_gap: int = 3                # largest jump allowed between consecutive section numbers
     max_heading_chars: int = 120    # longer lines are never headings
     detect_toc: bool = True         # drop groups that are mostly numbered heading lines
+    tables: bool = True             # turn detected tables into table chunks (see tables.py)
+    no_table_parts: tuple[str, ...] = ()   # parts whose tables stay plain text
 
 
 def _lm(rx: str, level: int, label: str | None = None, *, skip: bool = False, flags: int = 0,
@@ -54,6 +56,9 @@ FDA_LABEL = Profile(
     "fda_label",
     start_part="Highlights",
     detect_toc=False,   # the contents page is a landmark below; avoids flagging tables as TOCs
+    # Highlights boxes are a two-column layout the table finder misreads (and misses its
+    # real tables); carton panels are artwork. Both stay plain text.
+    no_table_parts=("Highlights", "Package Label"),
     landmarks=(
         _lm(r"^HIGHLIGHTS OF PRESCRIBING INFORMATION$", 0, "Highlights"),
         _lm(r"^FULL PRESCRIBING INFORMATION: CONTENTS", 0, "Contents", skip=True),
@@ -70,9 +75,11 @@ FDA_LABEL = Profile(
             flags=re.I, require_bold=True),
         _lm(r"^(?!read\b)(?!.*\.$).{0,40}\bPATIENT INFORMATION\b.{0,40}$", 0, "Patient Information",
             flags=re.I, require_bold=True),
-        # Carton/container panels and the product data tables that close a DailyMed label.
+        # Carton/container panels close a DailyMed label; they are kept (NDCs, pack sizes).
         _lm(r"^PRINCIPAL DISPLAY PANEL\b", 0, "Package Label", flags=re.I, require_bold=True),
-        _lm(r"^Product Information$", 0, "Package Label", require_bold=True),
+        # After them come product data tables (ingredient lists, NDC codes, marketing
+        # dates) repeated per product. They crowd out real answers, so they are dropped.
+        _lm(r"^Product Information$", 0, "Product Data", skip=True, require_bold=True),
         # Boxed warning, e.g. "WARNING: RISK OF THYROID C-CELL TUMORS"
         _lm(r"^(WARNING:.*)$", 1),
         # Highlights headings ("CONTRAINDICATIONS", "DOSAGE AND ADMINISTRATION"): bold,
@@ -86,6 +93,11 @@ FDA_LABEL = Profile(
             1, parts=PATIENT_PARTS, require_bold=True),
         # Instructions for Use steps: "Step 5: Injecting Your LANTUS Dose".
         _lm(r"^(Step\s+\d+[A-Za-z]?\b.*)$", 1, parts=("Instructions for Use",), require_bold=True),
+        # Instructions for Use topics, which start with an -ing word: "Storing the LANTUS
+        # Solostar Pen", "Caring for Your Pen", "Throwing your pen away". Limited to -ing
+        # words on purpose: sub-points like "Before first use" stay inside their topic.
+        _lm(r"^([A-Z][a-z]+ing\b[^.:;,?!]{2,60})$", 1, parts=("Instructions for Use",),
+            require_bold=True),
     ),
 )
 

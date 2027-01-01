@@ -14,15 +14,21 @@ How a line becomes a heading:
      heading (5 -> 5.1 -> 5.2 -> 6; small gaps allowed). The numbering check is what
      rejects bold table cells like "1 mg" or "12 Weeks".
 A bold line directly under a heading (no paragraph gap) is the heading's wrapped tail.
+
+Tables (milestone 2, see tables.py): a detected table becomes its own chunk(s) with
+kind="table", under the section it sits in, and its area is removed from the text
+chunks so its content is not stored twice. A table the detector got wrong is left
+as ordinary text.
 """
 import json
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import pymupdf
 
-from . import config
+from . import config, tables
 from .profiles import PROFILES, Profile
 
 # Number, then a title starting with a capital: "5.1 Pancreatitis". A lowercase start
@@ -37,6 +43,8 @@ class Line:
     text: str
     bold: bool = False
     size: float = 0.0
+    y0: float = 0.0     # top and bottom of the row on its page
+    y1: float = 0.0
 
 
 BLANK = Line("")   # paragraph break
@@ -62,6 +70,8 @@ class Chunk:
     part: str
     text: str
     source: str        # URL or other pointer to the original document
+    kind: str = "text"      # "text" or "table"
+    search_text: str = ""   # what gets embedded, when it differs from text (tables: row sentences)
 
 
 # ---------------------------------------------------------------- text helpers
@@ -130,6 +140,7 @@ def _page_lines(page) -> list[Line]:
             text=" ".join("".join(s["text"] for s in sp).strip() for _, sp in sorted(r["parts"], key=lambda p: p[0])),
             bold=all(s["flags"] & 16 or "bold" in s["font"].lower() for s in spans),
             size=max(s["size"] for s in spans),
+            y0=r["y0"], y1=r["y1"],
         ))
         prev_y1 = r["y1"]
     out.append(BLANK)
@@ -294,13 +305,95 @@ def _walk(pdf, profile: Profile):
             yield pno, line, kind, outline.section()
 
 
-def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic") -> list[Chunk]:
+def _table_ok(sec: Section, profile: Profile) -> bool:
+    return not sec.skip and sec.part not in profile.no_table_parts
+
+
+def _inside(line: Line, box) -> bool:
+    """Is the row's vertical middle within the box? Rows span the page width."""
+    mid = (line.y0 + line.y1) / 2
+    return box[1] - 1 <= mid <= box[3] + 1
+
+
+def find_tables(pdf, walked: list, profile: Profile) -> tuple[list[tables.Table], list[tuple]]:
+    """Detect, place, merge and check the document's tables.
+
+    walked is list(_walk(pdf, profile)). Returns (accepted, rejected), where
+    rejected holds (table, reasons): those stay in the text chunks.
+    """
+    pages = sorted({pno for pno, line, _k, sec in walked if line.text.strip() and _table_ok(sec, profile)})
+    if not pages:
+        return [], []
+    found = tables.detect(pdf, pages, config.TABLE_CACHE_DIR / f"{Path(pdf.name).stem}.json")
+
+    by_page: dict[int, list] = {}           # page -> [(line, section after it)]
+    end_section: dict[int, Section] = {}    # page -> section at its last line
+    for pno, line, _k, sec in walked:
+        end_section[pno] = sec
+        if line.text.strip():
+            by_page.setdefault(pno, []).append((line, sec))
+    first_section = walked[0][3] if walked else Section("", "")
+
+    placed = []
+    for t in found:
+        top, bottom = t.bbox[1], t.bbox[3]
+        lines = by_page.get(t.page, [])
+        others = [o.bbox for o in found if o.page == t.page and o is not t]
+        above = [(l, s) for l, s in lines if (l.y0 + l.y1) / 2 < top - 1]
+        below = [(l, s) for l, s in lines if (l.y0 + l.y1) / 2 > bottom + 1]
+
+        def free(ls):   # lines not inside another table
+            return [l for l, _ in ls if not any(_inside(l, b) for b in others)]
+
+        # The section a table sits in is the outline at the last line above it.
+        t.section = above[-1][1] if above else end_section.get(t.page - 1, first_section)
+        if not _table_ok(t.section, profile):
+            continue
+        # Text lines between the table and the page edge; another table in between
+        # means it is not the first/last thing on the page (matters for merging).
+        if not any(b[3] <= top for b in others):
+            t.text_above = [l.text.strip() for l in free(above)]
+        if not any(b[1] >= bottom for b in others):
+            t.text_below = [l.text.strip() for l in free(below)]
+        t.lines_above = len(t.text_above) if not any(b[3] <= top for b in others) else 99
+        t.lines_below = len(t.text_below) if not any(b[1] >= bottom for b in others) else 99
+        near = [l.text.strip() for l in free(above) if l.y1 >= top - 80]
+        t.caption, t.rows = tables.find_caption(near, t.rows)
+        t.own_caption = bool(t.caption)
+        placed.append(t)
+
+    accepted, rejected = [], []
+    for t in tables.merge_continuations(placed):
+        issues = tables.problems(t)
+        if issues:
+            rejected.append((t, issues))
+        else:
+            accepted.append(t)
+    return accepted, rejected
+
+
+def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic",
+              use_tables: bool | None = None) -> list[Chunk]:
+    """Chunks of one PDF: text chunks, then table chunks.
+
+    use_tables overrides config.FIND_TABLES; the profile can turn tables off too.
+    """
     profile = PROFILES[profile] if isinstance(profile, str) else profile
     pdf = pymupdf.open(path)
+    walked = list(_walk(pdf, profile))
+
+    use_tables = profile.tables and (config.FIND_TABLES if use_tables is None else use_tables)
+    accepted = find_tables(pdf, walked, profile)[0] if use_tables else []
+    masks: dict[int, list] = {}
+    for t in accepted:
+        for page, box in t.areas:
+            masks.setdefault(page, []).append(box)
 
     # Group lines by (page, section), so a chunk never straddles a heading or a page.
     groups: list[list] = []          # [page_no, Section, [line texts]]
-    for pno, line, kind, sec in _walk(pdf, profile):
+    for pno, line, kind, sec in walked:
+        if kind is None and line.text and any(_inside(line, b) for b in masks.get(pno, ())):
+            continue                 # inside an accepted table: it gets its own chunk
         if not groups or groups[-1][0] != pno or kind in ("landmark", "numbered"):
             groups.append([pno, sec, []])
         elif kind == "wrap":
@@ -321,6 +414,16 @@ def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "gen
                 section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
                 text=piece, source=source,
             ))
+
+    for n, t in enumerate(accepted):
+        sec = t.section
+        for i, (text, search) in enumerate(tables.render(t, config.TABLE_CHUNK_CHARS)):
+            chunks.append(Chunk(
+                id=f"{doc_id}-p{t.page}-t{n}-{i}",
+                doc=doc_id, page=t.page, section=sec.path,
+                section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
+                text=text, source=source, kind="table", search_text=search,
+            ))
     return chunks
 
 
@@ -329,8 +432,10 @@ def embed_text(c: Chunk) -> str:
 
     The header puts the document and full section path into every chunk's vector,
     so a "5.2 Heart Failure" chunk matches "warnings" even if its text never says so.
+    A table is embedded as one sentence per row, which matches questions better
+    than markdown pipes; the markdown is what gets stored and shown.
     """
-    return f"{c.doc} | {c.section}\n{c.text}"
+    return f"{c.doc} | {c.section}\n{c.search_text or c.text}"
 
 
 def parse_all(profile: str = config.PARSE_PROFILE) -> list[Chunk]:
@@ -338,7 +443,8 @@ def parse_all(profile: str = config.PARSE_PROFILE) -> list[Chunk]:
     parsed_chunks: list[Chunk] = []
     for entry in manifest.values():
         chunks = parse_pdf(config.PDF_DIR / entry["file"], entry["brand"], entry["url"], profile)
-        print(f"{entry['brand']:<12} {len(chunks):>4} chunks")
+        n_tab = sum(c.kind == "table" for c in chunks)
+        print(f"{entry['brand']:<12} {len(chunks) - n_tab:>4} text chunks {n_tab:>4} table chunks")
         parsed_chunks.extend(chunks)
     return parsed_chunks
 

@@ -32,6 +32,14 @@ FIND_TABLES = True            # False = text chunks only (faster, as in mileston
 TABLE_CHUNK_CHARS = 2000      # a table larger than this is split by rows, header repeated
 TABLE_CACHE_DIR = DATA_DIR / "tables"   # find_tables() is slow; results are cached per PDF
 
+# --- Figures (milestone 3) -------------------------------------------------
+FIND_FIGURES = True           # False = no figure chunks or crops
+FIGURE_DIR = DATA_DIR / "figures"       # crops, per-PDF detection cache and figure lists
+FIGURE_DPI = 110              # resolution of the saved crops
+# Describe figures with the vision model (VLM_MODEL). Needs the model files, and
+# takes roughly 20-60 s per figure on CPU. Off = caption + citing sentences.
+DESCRIBE_FIGURES = os.environ.get("PHARMALENS_DESCRIBE_FIGURES", "0") == "1"
+
 # --- Collections ----------------------------------------------------------
 TEXT_COLLECTION = "label_text"
 

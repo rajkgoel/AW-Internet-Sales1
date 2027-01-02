@@ -37,6 +37,8 @@ class Profile:
     detect_toc: bool = True         # drop groups that are mostly numbered heading lines
     tables: bool = True             # turn detected tables into table chunks (see tables.py)
     no_table_parts: tuple[str, ...] = ()   # parts whose tables stay plain text
+    figures: bool = True            # find figures, crop them, make chunks for captioned ones
+    caption_below: bool = False     # figure captions may sit under the figure (not in FDA labels)
 
 
 def _lm(rx: str, level: int, label: str | None = None, *, skip: bool = False, flags: int = 0,
@@ -76,7 +78,9 @@ FDA_LABEL = Profile(
         _lm(r"^(?!read\b)(?!.*\.$).{0,40}\bPATIENT INFORMATION\b.{0,40}$", 0, "Patient Information",
             flags=re.I, require_bold=True),
         # Carton/container panels close a DailyMed label; they are kept (NDCs, pack sizes).
-        _lm(r"^PRINCIPAL DISPLAY PANEL\b", 0, "Package Label", flags=re.I, require_bold=True),
+        # Titled "PRINCIPAL DISPLAY PANEL - ..." or "PACKAGE LABEL - Mounjaro Prefilled Pen ...".
+        _lm(r"^(?:PRINCIPAL DISPLAY PANEL|PACKAGE LABEL)\b", 0, "Package Label", flags=re.I,
+            require_bold=True),
         # After them come product data tables (ingredient lists, NDC codes, marketing
         # dates) repeated per product. They crowd out real answers, so they are dropped.
         _lm(r"^Product Information$", 0, "Product Data", skip=True, require_bold=True),

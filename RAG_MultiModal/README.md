@@ -13,7 +13,7 @@ Qwen3-VL vision-language model.
 |---|---|---|
 | 1 | Text RAG: parse PDFs into section-aware chunks, embed, retrieve, answer with citations | Retrieval done; answers wait on the model download (see below) |
 | 2 | Tables: extract tables, store as markdown and summaries | Done: table chunks (markdown + row sentences); tables the detector garbles stay text |
-| 3 | Images: caption figures with the VLM, CLIP-embed page images, pass page images at answer time | |
+| 3 | Images: caption figures with the VLM, CLIP-embed page images, pass page images at answer time | In progress: figures found, cropped and placed; captioned ones are chunks. VLM descriptions, CLIP and image answers wait on model access |
 | 4 | Hybrid keyword + vector search, metadata filters, re-ranking | |
 | 5 | Evaluation: ~50 Q/A pairs, retrieval hit rate and answer correctness in Opik | |
 | 6 | Stretch: role-based filtering, incremental ingestion | |
@@ -47,6 +47,7 @@ Or open [PharmaLens.ipynb](PharmaLens.ipynb).
 |---|---|---|
 | `tests/test_outline.py` | heading rules and section paths, with hand-made lines | nothing |
 | `tests/test_tables.py` | table captions, page merging, the quality check, markdown and row sentences | nothing |
+| `tests/test_figures.py` | figure captions (above / previous page, never below), citing sentences, frame and grid filters | nothing |
 | `tests/test_pdfs.py` | every label: contents page vs headings found, chunk invariants, known sections, fixed bugs | downloaded PDFs |
 | `tests/test_retrieval.py` | questions return the expected section; filters; known weaknesses (xfail) | built index |
 
@@ -54,6 +55,12 @@ Rebuild the index after parser changes before running the retrieval tests.
 
 Table detection is slow (about 1 s a page) the first time; results are cached in
 `data/tables/`, one file per PDF. Set `FIND_TABLES = False` in config.py for text only.
+
+Figures are cropped to `data/figures/<label>/`, with a `figures.json` listing every
+figure's page, section and caption. Figures with a "Figure N" caption become chunks
+(`kind="figure"`, crop path in `image`). To describe figures with the vision model
+once its files are available, set `PHARMALENS_DESCRIBE_FIGURES=1` (slow on CPU;
+descriptions are cached next to the crops).
 
 ## Model access on the IPD network
 
@@ -74,8 +81,11 @@ pharmalens/
   parse.py      generic PDF -> chunks with doc / page / full heading path
   profiles.py   document-type specifics (FDA label landmarks); add a profile for new doc types
   tables.py     tables -> captions, page merging, quality check, markdown + row sentences
+  figures.py    figures -> filters, captions, crops, optional VLM descriptions
   index.py      bge-small embeddings -> Milvus Lite; search()
   vlm.py        Qwen3-VL wrapper (text and images)
   rag.py        retrieve -> prompt -> answer with citations
+  utils/
+    table_query.py  Query the data stored for tables
 data/           generated, git-ignored
 ```

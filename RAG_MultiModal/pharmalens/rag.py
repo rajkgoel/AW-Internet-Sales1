@@ -12,7 +12,8 @@ SYSTEM = (
     "Cite every fact with its passage number in square brackets, e.g. [2]. "
     "If the context does not contain the answer, say you could not find it in the labels. "
     "Be concise and quote doses and numbers exactly. "
-    "Passages marked 'table' are markdown tables: read each value under its column header."
+    "Passages marked 'table' are markdown tables: read each value under its column header. "
+    "Passages marked 'figure' describe a chart or picture in the label; cite them like text."
 )
 
 
@@ -25,7 +26,7 @@ def _guess_drug(question: str) -> str | None:
 def build_prompt(question: str, passages: list[dict]) -> list[dict]:
     context = "\n\n".join(
         f"[{i}] ({p['doc']}, page {p['page']}, section {p['section']}"
-        f"{', table' if p.get('kind') == 'table' else ''})\n{p['text']}"
+        f"{', ' + p['kind'] if p.get('kind') in ('table', 'figure') else ''})\n{p['text']}"
         for i, p in enumerate(passages, start=1)
     )
     return [
@@ -45,6 +46,7 @@ def ask(question: str, k: int = config.TOP_K, drug: str | None = None,
     answer = vlm.generate(build_prompt(question, passages)) if generate else None
     citations = [
         f"[{i}] {p['doc']} label, p. {p['page']}, {p['section']} ({p['source']})"
+        + (f" [image: data/{p['image']}]" if p.get("image") else "")
         for i, p in enumerate(passages, start=1)
     ]
     return {"question": question, "drug_filter": drug, "answer": answer,

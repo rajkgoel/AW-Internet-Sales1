@@ -79,9 +79,12 @@ def test_chunk_invariants(doc):
     assert cs
     assert len({c.id for c in cs}) == len(cs), "chunk ids must be unique"
     for c in cs:
-        assert c.kind in ("text", "table"), c.id
+        assert c.kind in ("text", "table", "figure"), c.id
         if c.kind == "text":
             assert config.MIN_CHUNK_CHARS <= len(c.text) <= config.CHUNK_CHARS, c.id
+        elif c.kind == "figure":
+            assert 0 < len(c.text) <= config.CHUNK_CHARS, c.id
+            assert c.image and (config.DATA_DIR / c.image).exists(), f"missing crop: {c.id} {c.image}"
         else:
             assert 0 < len(c.text) <= config.TABLE_CHUNK_CHARS, c.id
             assert c.search_text, c.id
@@ -116,6 +119,7 @@ def test_no_section_title_is_a_measurement(doc):
     ("LANTUS", "Instructions for Use > Step 3: Do a safety test"),
     ("LANTUS", "Instructions for Use > Storing the LANTUS Solostar Pen"),
     ("LANTUS", "Package Label"),
+    ("MOUNJARO", "Package Label"),      # titled "PACKAGE LABEL - ...", not "PRINCIPAL DISPLAY PANEL"
     ("MOUNJARO", "Instructions for Use > Step 1 Choose your injection site"),
 ])
 def test_known_section_exists(doc, path):
@@ -200,6 +204,51 @@ def test_header_split_from_its_body_is_rebuilt():
         assert label in header, (label, header)
     assert t8[0].page == 17
     assert "Sitagliptin (JANUVIA) 100 mg QD N = 175 -0.7" in t8[0].search_text
+
+
+def test_mounjaro_carton_text_is_not_under_instructions_for_use():
+    if "MOUNJARO" not in MANIFEST:
+        pytest.skip("MOUNJARO not downloaded")
+    bad = [c.id for c in chunks("MOUNJARO") if "NDC 0002-1506-80" in c.text and c.part == "Instructions for Use"]
+    assert not bad, bad
+
+
+# ------------------------------------------------------------ figures (milestone 3)
+# Cases from the figure survey of JANUVIA, JARDIANCE, MOUNJARO and LANTUS.
+
+def figures_of(doc: str) -> list:
+    if doc not in MANIFEST:
+        pytest.skip(f"{doc} not downloaded")
+    return [c for c in chunks(doc) if c.kind == "figure"]
+
+
+@pytest.mark.parametrize("doc, page, caption, section", [
+    ("JANUVIA", 18, "Figure 1: Mean Change from Baseline for A1C", "14.2"),
+    ("JANUVIA", 20, "Figure 2:", "14.2"),                  # caption at the foot of page 19
+    ("JARDIANCE", 17, "Figure 1 Effect of Various Medications", "12.3"),
+    ("JARDIANCE", 34, "Figure 8", "14.4"),                 # not "Figure 9", whose caption is below it
+    ("JARDIANCE", 35, "Figure 9 Treatment Effects", "14.4"),
+    ("MOUNJARO", 32, "Figure 3: Kaplan-Meier Curve", "14.6"),
+    ("LANTUS", 15, "Figure 1: Glucose-Lowering Effect", "12.2"),
+])
+def test_known_figures_have_caption_section_and_crop(doc, page, caption, section):
+    hits = [c for c in figures_of(doc) if c.page == page and c.text.startswith(caption)]
+    assert hits, [(c.page, c.text[:40]) for c in figures_of(doc)]
+    assert hits[0].section_no == section
+    assert hits[0].image.endswith(".png")
+
+
+def test_figure_chunk_carries_the_sentences_citing_it():
+    f9 = [c for c in figures_of("JARDIANCE") if c.text.startswith("Figure 9")]
+    assert f9 and "see Figure 9" in f9[0].text
+
+
+def test_uncaptioned_figures_are_listed_but_not_chunked():
+    # LANTUS Instructions for Use: step pictures without "Figure N" captions.
+    assert not [c for c in figures_of("LANTUS") if c.part == "Instructions for Use"]
+    listed = json.loads((config.FIGURE_DIR / "LANTUS" / "figures.json").read_text())
+    assert sum(f["part"] == "Instructions for Use" for f in listed) >= 20
+    assert not [f for f in listed if f["part"] == "Product Data"]
 
 
 def test_table_with_merged_columns_is_left_as_text():

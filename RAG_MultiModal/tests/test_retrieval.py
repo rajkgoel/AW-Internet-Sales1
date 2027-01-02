@@ -77,7 +77,7 @@ def test_cross_label_question_returns_several_labels():
 
 def test_results_carry_citation_fields():
     h = hits("recommended dose", k=1, doc="JANUVIA")[0]
-    for field in ("doc", "page", "section", "section_no", "top_no", "part", "kind", "text", "source"):
+    for field in ("doc", "page", "section", "section_no", "top_no", "part", "kind", "text", "source", "image"):
         assert field in h
     assert h["source"].startswith("https://dailymed.nlm.nih.gov/")
 
@@ -92,6 +92,16 @@ def test_table_question_finds_the_table():
     # Milestone 2: the incidence numbers live in a table chunk.
     results = hits("percentage of patients with nasopharyngitis on JANUVIA versus placebo", k=5, doc="JANUVIA")
     assert any(h["kind"] == "table" and "Nasopharyngitis" in h["text"] for h in results), sections(results)
+
+
+def test_figure_question_finds_the_figure():
+    # Milestone 3: a captioned chart is its own chunk, pointing at its crop.
+    results = hits("Kaplan-Meier curve of time to first cardiovascular death or hospitalization for heart failure",
+                   k=5, doc="JARDIANCE", kind="figure")
+    assert results
+    assert {h["kind"] for h in results} == {"figure"}
+    assert all(h["image"].endswith(".png") for h in results)
+    assert any(h["top_no"] == "14" for h in results)
 
 
 # ------------------------------------------------------------ known weaknesses

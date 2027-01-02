@@ -19,6 +19,10 @@ Tables (milestone 2, see tables.py): a detected table becomes its own chunk(s) w
 kind="table", under the section it sits in, and its area is removed from the text
 chunks so its content is not stored twice. A table the detector got wrong is left
 as ordinary text.
+
+Figures (milestone 3, see figures.py): every figure is cropped and listed with its
+section and caption; a figure with a "Figure N" caption also becomes a chunk with
+kind="figure" and the crop's path in `image`.
 """
 import json
 import re
@@ -28,7 +32,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import config, tables
+from . import config, figures, tables
 from .profiles import PROFILES, Profile
 
 # Number, then a title starting with a capital: "5.1 Pancreatitis". A lowercase start
@@ -70,8 +74,9 @@ class Chunk:
     part: str
     text: str
     source: str        # URL or other pointer to the original document
-    kind: str = "text"      # "text" or "table"
+    kind: str = "text"      # "text", "table" or "figure"
     search_text: str = ""   # what gets embedded, when it differs from text (tables: row sentences)
+    image: str = ""         # figures: crop path, relative to the data folder
 
 
 # ---------------------------------------------------------------- text helpers
@@ -397,18 +402,87 @@ def find_tables(pdf, walked: list, profile: Profile) -> tuple[list[tables.Table]
     return accepted, rejected
 
 
-def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic",
-              use_tables: bool | None = None) -> list[Chunk]:
-    """Chunks of one PDF: text chunks, then table chunks.
+def _content_pages(walked: list, ok) -> list[int]:
+    return sorted({pno for pno, line, _k, sec in walked if line.text.strip() and ok(sec)})
 
-    use_tables overrides config.FIND_TABLES; the profile can turn tables off too.
+
+def find_figures(pdf, walked: list, profile: Profile, table_boxes: dict[int, list] | None = None,
+                 describe: bool = config.DESCRIBE_FIGURES) -> list[figures.Figure]:
+    """Detect, filter, place, crop (and optionally describe) the document's figures.
+
+    walked is list(_walk(pdf, profile)); table_boxes maps page -> boxes of detected
+    tables, so a table's ruling is not taken for a drawn figure. Writes the crops and
+    data/figures/<file>/figures.json; returns every placed figure.
+    """
+    pages = _content_pages(walked, lambda sec: not sec.skip)
+    if not pages:
+        return []
+    stem = Path(pdf.name).stem
+    found = figures.drop_false_drawings(
+        figures.detect(pdf, pages, config.FIGURE_DIR / f"{stem}.json"), table_boxes or {})
+
+    by_page: dict[int, list] = {}           # page -> [(line, section after it)]
+    end_section: dict[int, Section] = {}
+    for pno, line, _k, sec in walked:
+        end_section[pno] = sec
+        if line.text.strip():
+            by_page.setdefault(pno, []).append((line, sec))
+    first_section = walked[0][3] if walked else Section("", "")
+
+    def bottom_of_figures(page: int, above_y: float = float("inf")) -> float:
+        return max((o.bbox[3] for o in found if o.page == page and o.bbox[3] <= above_y + 1), default=0.0)
+
+    placed = []
+    for f in found:
+        top = f.bbox[1]
+        above_all = [(l, s) for l, s in by_page.get(f.page, []) if (l.y0 + l.y1) / 2 < top - 1]
+        f.section = above_all[-1][1] if above_all else end_section.get(f.page - 1, first_section)
+        if f.section.skip:
+            continue
+        # Caption: text between this figure and the figure above it, or, when the figure
+        # starts the page, the previous page's text after its last figure.
+        floor = max((o.bbox[3] for o in found if o.page == f.page and o is not f and o.bbox[3] <= top + 1),
+                    default=0.0)
+        above = [l.text.strip() for l, _ in above_all
+                 if l.y0 >= floor - 1 and l.y1 >= top - figures.CAPTION_DISTANCE]
+        prev_tail = [] if above_all else [
+            l.text.strip() for l, _ in by_page.get(f.page - 1, []) if l.y0 >= bottom_of_figures(f.page - 1)]
+        below = [l.text.strip() for l, _ in by_page.get(f.page, []) if (l.y0 + l.y1) / 2 > f.bbox[3] + 1]
+        f.caption = figures.find_caption(above, prev_tail, below, profile.caption_below)
+        placed.append(f)
+
+    crop_dir = config.FIGURE_DIR / stem
+    for f in placed:
+        path = crop_dir / figures.crop_name(f)
+        figures.save_crop(pdf, f, path, config.FIGURE_DPI)
+        try:
+            f.image = path.relative_to(config.DATA_DIR).as_posix()
+        except ValueError:
+            f.image = path.as_posix()
+        f.description = figures.cached_description(f, path, crop_dir / "descriptions.json", describe)
+    figures.write_manifest(placed, crop_dir / "figures.json")
+    return placed
+
+
+def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "generic",
+              use_tables: bool | None = None, use_figures: bool | None = None) -> list[Chunk]:
+    """Chunks of one PDF: text chunks, then table chunks, then figure chunks.
+
+    use_tables / use_figures override config.FIND_TABLES / FIND_FIGURES; the profile
+    can turn either off too.
     """
     profile = PROFILES[profile] if isinstance(profile, str) else profile
     pdf = pymupdf.open(path)
     walked = list(_walk(pdf, profile))
 
     use_tables = profile.tables and (config.FIND_TABLES if use_tables is None else use_tables)
-    accepted = find_tables(pdf, walked, profile)[0] if use_tables else []
+    accepted, rejected = find_tables(pdf, walked, profile) if use_tables else ([], [])
+    use_figures = profile.figures and (config.FIND_FIGURES if use_figures is None else use_figures)
+    table_boxes: dict[int, list] = {}
+    for t in accepted + [t for t, _why in rejected]:
+        for page, box in t.areas:
+            table_boxes.setdefault(page, []).append(box)
+    figs = find_figures(pdf, walked, profile, table_boxes) if use_figures else []
     masks: dict[int, list] = {}
     for t in accepted:
         for page, box in t.areas:
@@ -449,6 +523,25 @@ def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "gen
                 section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
                 text=text, source=source, kind="table", search_text=search,
             ))
+
+    # Figure chunks: only figures with a caption or a model description. Their text
+    # adds the body sentences citing the figure, from the same part of the document.
+    part_text: dict[str, list[str]] = {}
+    for _pno, line, _k, sec in walked:
+        part_text.setdefault(sec.part, []).append(line.text)
+    joined = {part: "\n".join(lines) for part, lines in part_text.items()}   # line breaks mark captions
+    for n, f in enumerate(figs):
+        if not (f.caption or f.description):
+            continue
+        sec = f.section
+        citing = figures.citing_sentences(f.number, joined.get(sec.part, ""))
+        chunks.append(Chunk(
+            id=f"{doc_id}-p{f.page}-f{n}",
+            doc=doc_id, page=f.page, section=sec.path,
+            section_no=sec.section_no, top_no=sec.top_no, part=sec.part,
+            text=figures.chunk_text(f, citing)[:config.CHUNK_CHARS], source=source,
+            kind="figure", image=f.image,
+        ))
     return chunks
 
 
@@ -468,8 +561,8 @@ def parse_all(profile: str = config.PARSE_PROFILE) -> list[Chunk]:
     parsed_chunks: list[Chunk] = []
     for entry in manifest.values():
         chunks = parse_pdf(config.PDF_DIR / entry["file"], entry["brand"], entry["url"], profile)
-        n_tab = sum(c.kind == "table" for c in chunks)
-        print(f"{entry['brand']:<12} {len(chunks) - n_tab:>4} text chunks {n_tab:>4} table chunks")
+        n = Counter(c.kind for c in chunks)
+        print(f"{entry['brand']:<12} {n['text']:>4} text {n['table']:>4} table {n['figure']:>4} figure chunks")
         parsed_chunks.extend(chunks)
     return parsed_chunks
 

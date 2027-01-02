@@ -62,6 +62,38 @@ figure's page, section and caption. Figures with a "Figure N" caption become chu
 once its files are available, set `PHARMALENS_DESCRIBE_FIGURES=1` (slow on CPU;
 descriptions are cached next to the crops).
 
+## Looking at stored tables and pictures
+
+Read-only helpers in `pharmalens/utils/`, run from this folder:
+
+```powershell
+# Tables as stored in the index (caption + markdown); text matches the start of the chunk
+..\.venv\Scripts\python.exe -m pharmalens.utils.table_query JANUVIA "Table 8:"
+
+# Figure chunks in the index (pictures with a "Figure N" caption); --show opens them
+..\.venv\Scripts\python.exe -m pharmalens.utils.pic_query JARDIANCE "Figure 8" --show
+
+# Every picture of a label, grouped by part (captioned or not)
+..\.venv\Scripts\python.exe -m pharmalens.utils.pic_query LANTUS --list
+
+# Pictures from the figure list; text matches the caption start or the section path
+..\.venv\Scripts\python.exe -m pharmalens.utils.pic_query MOUNJARO "Package Label" --all --show
+
+# Only pictures without a caption (not in the index), optionally in one section
+..\.venv\Scripts\python.exe -m pharmalens.utils.pic_query LANTUS "Step 3" --no-caption --show
+```
+
+| `pic_query` option | Effect |
+|---|---|
+| (none) | search figure chunks in the index |
+| `--all` | search `data/figures/<label>/figures.json`: all pictures, incl. steps, cartons, structures |
+| `--no-caption` | only pictures without a caption (implies `--all`) |
+| `--list` | compact list of all pictures, grouped by part; combine with `--no-caption` |
+| `--show` | open the pictures found in the default image viewer (first 5) |
+
+`--all`, `--no-caption` and `--list` read only the figure lists, so they work without
+the index. In Python: `query_pictures`, `list_pictures`, `all_pictures`, `show`.
+
 ## Model access on the IPD network
 
 The corporate proxy blocks huggingface.co, so models cannot be downloaded there.
@@ -87,5 +119,6 @@ pharmalens/
   rag.py        retrieve -> prompt -> answer with citations
   utils/
     table_query.py  Query the data stored for tables
+    pic_query.py    Find a label's pictures (indexed figures or all crops) and open them
 data/           generated, git-ignored
 ```

@@ -4,9 +4,9 @@ Tables are hand-made cell grids shaped like what PyMuPDF's find_tables() returne
 on real labels in the milestone 2 survey (None = a cell covered by a spanning cell).
 """
 from pharmalens.parse import Section
-from pharmalens.tables import (Table, column_labels, find_caption, header_rows, merge_continuations,
-                               problems, render, row_sentences, short_caption, stacked_cells,
-                               strip_shared_prefix)
+from pharmalens.tables import (Table, assign_words, column_labels, find_caption, header_like, header_rows,
+                               is_header_piece, join_split_header, merge_continuations, problems, render,
+                               row_sentences, short_caption, stacked_cells, strip_shared_prefix)
 
 S61 = Section("Full Prescribing Information > 6 ADVERSE REACTIONS > 6.1 Clinical Trials Experience",
               "Full Prescribing Information", "6.1", "6")
@@ -105,6 +105,114 @@ def test_tables_are_not_merged_across_text_columns_sections_or_pages():
     other = Section("Full Prescribing Information > 14 CLINICAL STUDIES", "Full Prescribing Information",
                     "14", "14")
     assert len(merge_continuations([a, table(AE, page=6, section=other)])) == 2
+
+
+# ------------------------------------------------------------ header split from its body
+# JANUVIA Table 8: the header sits alone at the foot of page 17, detected with 4 columns
+# instead of 7; the body starts page 18, whose first row is the header's wrapped tail.
+
+T8_COLS = [[41, 150], [150, 210], [210, 270], [270, 330], [330, 390], [390, 460], [460, 530]]
+T8_HEAD_PIECE = [["Placebo", "Sitagliptin (JANUVIA) Metformin Metformin 100 mg HCl HCl QD 500 mg 1000 mg bid bid",
+                  "Sitagliptin 50 mg bid + Metformin HCl", "Sitagliptin 50 mg bid + Metformin HCl"]]
+T8_BODY = [["", "", "", "bid", "bid", "500 mg bid", "1000 mg bid"],
+           ["A1C (%)", "N = 165", "N = 175", "N = 178", "N = 177", "N = 183", "N = 178"],
+           ["Baseline (mean)", "8.7", "8.9", "8.9", "8.7", "8.8", "8.8"],
+           ["Change from baseline", "0.2", "-0.7", "-0.8", "-1.1", "-1.4", "-1.9"]]
+
+
+def W(text, x0, x1, y):
+    """A word as PyMuPDF gives it: (x0, y0, x1, y1, text)."""
+    return (x0, y, x1, y + 8, text)
+
+
+def t8_words():
+    p17 = [W("Placebo", 155, 200, 730),
+           W("Sitagliptin", 215, 265, 700), W("(JANUVIA)", 215, 265, 712),
+           W("100", 222, 236, 724), W("mg", 240, 252, 724), W("QD", 232, 246, 736)]
+    for x in (272, 332):                                   # the two Metformin columns
+        dose = "500" if x == 272 else "1000"
+        p17 += [W("Metformin", x, x + 52, 712), W("HCl", x + 15, x + 30, 724),
+                W(dose, x + 5, x + 25, 736), W("mg", x + 28, x + 40, 736), W("bid", x + 18, x + 32, 748)]
+    for x in (395, 465):                                   # the two combination columns
+        p17 += [W("Sitagliptin", x, x + 55, 700), W("50", x + 5, x + 15, 712), W("mg", x + 18, x + 30, 712),
+                W("bid", x + 33, x + 45, 712), W("+", x + 25, x + 30, 724),
+                W("Metformin", x, x + 55, 736), W("HCl", x + 20, x + 35, 748)]
+    top18 = 10_024                                         # next page: after everything on page 17
+    p18 = [W("bid", 290, 304, top18), W("bid", 350, 364, top18),
+           W("500", 400, 415, top18), W("mg", 418, 430, top18), W("bid", 433, 445, top18),
+           W("1000", 470, 490, top18), W("mg", 493, 505, top18), W("bid", 480, 494, top18 + 12)]
+    return p17 + p18
+
+
+T8_HEADER = ["", "Placebo", "Sitagliptin (JANUVIA) 100 mg QD", "Metformin HCl 500 mg bid",
+             "Metformin HCl 1000 mg bid", "Sitagliptin 50 mg bid + Metformin HCl 500 mg bid",
+             "Sitagliptin 50 mg bid + Metformin HCl 1000 mg bid"]
+
+
+def test_header_is_rebuilt_from_word_positions_over_the_body_columns():
+    assert assign_words(t8_words(), T8_COLS) == T8_HEADER
+
+
+def test_a_word_between_columns_goes_to_the_nearest_one():
+    assert assign_words([W("Placebo", 212, 240, 0)], [[0, 100], [150, 200], [300, 400]]) == ["", "Placebo", ""]
+
+
+def test_a_column_without_a_known_position_stays_empty():
+    assert assign_words([W("Placebo", 160, 190, 0)], [[0, 100], None, [150, 200]]) == ["", "", "Placebo"]
+
+
+def test_header_like_rows():
+    assert header_like(T8_BODY[0])                         # wrapped header tail
+    assert not header_like(T8_BODY[1])                     # group sizes are values
+    assert not header_like(T8_BODY[2])                     # numbers, and a row label
+    assert not header_like(["", "8.7", "8.9"])
+
+
+def split_t8():
+    head = table(T8_HEAD_PIECE, page=17, caption="Table 8: Glycemic Parameters at Final Visit")
+    body = table([list(r) for r in T8_BODY], page=18)
+    body.cols = T8_COLS
+    return head, body
+
+
+def test_header_piece_and_its_body_are_joined():
+    head, body = split_t8()
+    assert is_header_piece(head, body)
+    t = join_split_header(head, body, T8_HEADER, drop_first_row=True)
+    assert t.rows[0] == T8_HEADER
+    assert t.rows[1][0] == "A1C (%)"                       # the wrapped tail row is gone
+    assert t.caption == "Table 8: Glycemic Parameters at Final Visit"
+    assert t.page == 17
+    assert [p for p, _ in t.areas] == [17, 18]             # both pieces are masked from the text
+    assert problems(t) == []
+
+
+def test_rebuilt_table_sentences_name_every_arm():
+    head, body = split_t8()
+    t = join_split_header(head, body, T8_HEADER, drop_first_row=True)
+    [(_, search)] = render(t, 2000)
+    assert "Placebo N = 165 0.2; Sitagliptin (JANUVIA) 100 mg QD N = 175 -0.7" in search
+
+
+def test_not_a_header_piece():
+    head, body = split_t8()
+    numbers = table([["Total", "12", "15", "9"]], page=17, caption="Table 7")
+    assert not is_header_piece(numbers, body)              # values: a short table of its own
+    captioned = table([list(r) for r in T8_BODY], page=18, caption="Table 9: Other")
+    captioned.cols = T8_COLS
+    assert not is_header_piece(head, captioned)            # the next table has its own caption
+    far = table([list(r) for r in T8_BODY], page=19)
+    far.cols = T8_COLS
+    assert not is_header_piece(head, far)                  # not the next page
+    assert not is_header_piece(table(T8_HEAD_PIECE, page=17, below=8), body)   # text in between
+
+
+def test_uncaptioned_table_with_fragment_labels_is_rejected():
+    # What page 18 looked like before the rebuild: labels "bid", "500 mg bid" only.
+    assert any("fragments" in p for p in problems(table([list(r) for r in T8_BODY])))
+    # With a caption, dose-only labels are fine (the drug is named in the caption).
+    assert not problems(table([list(r) for r in T8_BODY], caption="Table 8: JANUVIA doses"))
+    assert not problems(table(AE))
 
 
 # ------------------------------------------------------------ quality check

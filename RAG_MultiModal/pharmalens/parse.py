@@ -315,6 +315,31 @@ def _inside(line: Line, box) -> bool:
     return box[1] - 1 <= mid <= box[3] + 1
 
 
+def _words(pdf, page: int, rect, y_offset: float = 0.0) -> list[tuple]:
+    """(x0, y0, x1, y1, text) of the words inside rect on a 1-based page."""
+    return [(w[0], w[1] + y_offset, w[2], w[3] + y_offset, w[4])
+            for w in pdf[page - 1].get_text("words", clip=pymupdf.Rect(rect))]
+
+
+def _join_split_headers(pdf, placed: list[tables.Table]) -> list[tables.Table]:
+    """Join a header left alone at the foot of a page to its table on the next page,
+    rebuilding the header from word positions over the body's columns."""
+    out: list[tables.Table] = []
+    for t in placed:
+        head = out[-1] if out else None
+        if head and tables.is_header_piece(head, t):
+            words = _words(pdf, head.page, head.bbox)
+            drop = tables.header_like(t.rows[0])   # the header's wrapped tail is the body's first row
+            if drop and t.row_y:
+                y0, y1 = t.row_y[0]
+                # 10,000 pt down: the next page's words come after the first page's
+                words += _words(pdf, t.page, (t.bbox[0], y0, t.bbox[2], y1), y_offset=10_000)
+            out[-1] = tables.join_split_header(head, t, tables.assign_words(words, t.cols), drop)
+            continue
+        out.append(t)
+    return out
+
+
 def find_tables(pdf, walked: list, profile: Profile) -> tuple[list[tables.Table], list[tuple]]:
     """Detect, place, merge and check the document's tables.
 
@@ -363,7 +388,7 @@ def find_tables(pdf, walked: list, profile: Profile) -> tuple[list[tables.Table]
         placed.append(t)
 
     accepted, rejected = [], []
-    for t in tables.merge_continuations(placed):
+    for t in tables.merge_continuations(_join_split_headers(pdf, placed)):
         issues = tables.problems(t)
         if issues:
             rejected.append((t, issues))

@@ -190,6 +190,18 @@ def test_table_split_across_pages_is_merged():
     assert "Nausea" in t1[0].text
 
 
+def test_header_split_from_its_body_is_rebuilt():
+    # JANUVIA Table 8: header alone at the foot of page 17, body on page 18.
+    t8 = [c for c in tables_of("JANUVIA") if c.text.startswith("Table 8:")]
+    assert t8, "JANUVIA Table 8 not found"
+    header = t8[0].text.splitlines()[1]
+    for label in ("Placebo", "Sitagliptin (JANUVIA) 100 mg QD", "Metformin HCl 500 mg bid",
+                  "Metformin HCl 1000 mg bid"):
+        assert label in header, (label, header)
+    assert t8[0].page == 17
+    assert "Sitagliptin (JANUVIA) 100 mg QD N = 175 -0.7" in t8[0].search_text
+
+
 def test_table_with_merged_columns_is_left_as_text():
     # MOUNJARO Table 5: four drug arms collapsed into one column by the detector.
     assert not [c.id for c in tables_of("MOUNJARO") if c.text.startswith("Table 5:")]

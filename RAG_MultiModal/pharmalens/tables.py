@@ -4,7 +4,10 @@ Steps, per document (parse.py drives them, because it knows the outline):
   1. detect   PyMuPDF find_tables() on the pages where tables are wanted. Slow
               (about 1 s a page), so results are cached in data/tables/<file>.json.
   2. place    each table takes the section path and caption of the text above it.
-  3. merge    a table continued on the next page is joined to its first part.
+  3. merge    a table continued on the next page is joined to its first part. When
+              only the header is on the first page (and the detector split it into
+              the wrong columns), the header is rebuilt from the words' positions
+              over the body's columns.
   4. check    tables the detector got wrong are rejected and their page text is kept
               as ordinary text chunks. The worst case is merged columns: several
               numbers stacked in one cell can no longer be matched to their column.
@@ -18,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2    # 2: column x-ranges and row y-ranges are cached too
 
 # "Table 4:", "TABLE 12", "p Table 6:" (a stray footnote letter before it is allowed).
 CAPTION = re.compile(r"\b(?:Table|TABLE)\s+[A-Z]?\d+[A-Za-z]?\b")
@@ -46,6 +49,8 @@ class Table:
     text_above: list[str] = field(default_factory=list)   # those lines (when no other table is in between)
     text_below: list[str] = field(default_factory=list)
     areas: list[tuple[int, tuple]] = field(default_factory=list)   # (page, bbox) of every piece
+    cols: list = field(default_factory=list)    # [x0, x1] of each column (None if unknown)
+    row_y: list = field(default_factory=list)   # [y0, y1] of each row
 
     def __post_init__(self):
         if not self.areas:
@@ -76,7 +81,10 @@ def detect(pdf, pages: list[int], cache_file: Path | None = None) -> list[Table]
     for p in todo:
         found = []
         for t in pdf[p - 1].find_tables().tables:
-            found.append({"bbox": list(t.bbox), "rows": t.extract()})
+            geometry = t.rows            # a computed property in PyMuPDF: read it once
+            found.append({"bbox": list(t.bbox), "rows": t.extract(),
+                          "cols": _column_ranges(geometry, t.col_count),
+                          "row_y": [[r.bbox[1], r.bbox[3]] for r in geometry]})
         cached[str(p)] = found
     if cache_file and todo:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +93,17 @@ def detect(pdf, pages: list[int], cache_file: Path | None = None) -> list[Table]
     out = []
     for p in pages:
         for t in sorted(cached[str(p)], key=lambda t: t["bbox"][1]):
-            out.append(Table(page=p, bbox=tuple(t["bbox"]), rows=t["rows"]))
+            out.append(Table(page=p, bbox=tuple(t["bbox"]), rows=t["rows"],
+                             cols=t.get("cols", []), row_y=t.get("row_y", [])))
+    return out
+
+
+def _column_ranges(rows, col_count: int) -> list:
+    """[x0, x1] of each column of a PyMuPDF table, from its rows' cell rectangles."""
+    out = []
+    for j in range(col_count):
+        rects = [r.cells[j] for r in rows if j < len(r.cells) and r.cells[j]]
+        out.append([min(c[0] for c in rects), max(c[2] for c in rects)] if rects else None)
     return out
 
 
@@ -147,6 +165,72 @@ def merge_continuations(tables: list[Table], max_gap_lines: int = 3) -> list[Tab
     return out
 
 
+def header_like(row: list) -> bool:
+    """A row of column labels: first cell empty, some labels, and no values
+    (bare numbers or group sizes). "| | | bid | 500 mg bid |" is one; "| | N = 165 |" is not."""
+    cells = [_cell(c) for c in row]
+    return (bool(cells) and not cells[0] and any(cells[1:])
+            and not any(BARE_NUMBER.match(c) or ARM_SIZE.search(c) for c in cells if c))
+
+
+def is_header_piece(a: Table, b: Table, max_gap_lines: int = 3) -> bool:
+    """Is `a` only the header of the table `b` that starts on the next page?
+
+    JANUVIA Table 8: its header row sits alone at the bottom of page 17 (detected
+    with the wrong columns), its body starts page 18, and the header's wrapped last
+    words ("bid") form page 18's first row. Same columns and a data row first is
+    the ordinary continuation case, left to merge_continuations.
+    """
+    labels_only = not any(BARE_NUMBER.match(_cell(c)) for r in a.rows for c in r if c)   # "(N=235)" is fine
+    return (b.page == a.areas[-1][0] + 1 and len(a.rows) <= 2 and labels_only and not b.own_caption
+            and a.lines_below <= max_gap_lines and b.lines_above <= max_gap_lines
+            and any(b.cols) and bool(b.rows)
+            and (a.n_cols != b.n_cols or header_like(b.rows[0])))
+
+
+def assign_words(words: list[tuple], cols: list) -> list[str]:
+    """Rebuild a header row: put each word (x0, y0, x1, y1, text) in the column it
+    sits over, then read each column top to bottom, left to right.
+
+    A word between columns goes to the nearest one. A word repeated where the header
+    crosses the page ("bid" at the foot of one page and the top of the next) is kept once.
+    """
+    known = [j for j, c in enumerate(cols) if c]
+    buckets: list[list] = [[] for _ in cols]
+    for x0, y0, x1, y1, text in words:
+        xc = (x0 + x1) / 2
+        inside = [j for j in known if cols[j][0] - 2 <= xc <= cols[j][1] + 2]
+        j = inside[0] if inside else min(known, key=lambda k: abs(xc - (cols[k][0] + cols[k][1]) / 2))
+        buckets[j].append((y0, x0, text))
+    out = []
+    for b in buckets:
+        b.sort()
+        lines, line_y = [], None
+        for y0, x0, text in b:                 # group words into lines by their top
+            if line_y is None or y0 - line_y > 3:
+                lines.append([])
+                line_y = y0
+            lines[-1].append((x0, text))
+        tokens: list[str] = []
+        for line in lines:
+            for _x, text in sorted(line):
+                if not tokens or tokens[-1] != text:
+                    tokens.append(text)
+        out.append(" ".join(tokens))
+    return out
+
+
+def join_split_header(a: Table, b: Table, header: list[str], drop_first_row: bool) -> Table:
+    """Make `b` the whole table: rebuilt header, then its rows. It takes the header
+    piece's caption, page and section, and covers both pieces' areas."""
+    b.rows = [header] + (b.rows[1:] if drop_first_row else b.rows)
+    b.caption, b.own_caption = a.caption, a.own_caption
+    b.areas = a.areas + b.areas
+    b.page, b.bbox, b.section = a.page, a.bbox, a.section
+    b.lines_above, b.text_above = a.lines_above, a.text_above
+    return b
+
+
 # ---------------------------------------------------------------- 4. check
 
 def stacked_cells(rows: list[list]) -> int:
@@ -182,7 +266,26 @@ def problems(t: Table) -> list[str]:
     longest = max((len(str(c)) for c in cells if c), default=0)
     if longest > MAX_CELL_CHARS:
         issues.append(f"a {longest}-character cell: a frame around text, not a table")
+    if not t.caption and len(t.rows) >= 2 and weak_header(t.rows):
+        issues.append("no caption and the column labels are fragments (header probably on another page)")
     return issues
+
+
+UNIT_WORDS = {"mg", "mcg", "ml", "bid", "tid", "qid", "qd", "iu", "kg", "dl", "and", "the"}
+
+
+def _names_something(label: str) -> bool:
+    """Does a column label hold a real word ("Placebo", "JANUVIA", "Week"), not only
+    doses and units ("500 mg bid", "10 mg")?"""
+    return any(len(w) >= 3 and w.lower() not in UNIT_WORDS for w in re.findall(r"[A-Za-z]+", label))
+
+
+def weak_header(rows: list[list]) -> bool:
+    """More than half of the value columns have no real label: the numbers cannot be
+    told apart. Only used for tables without a caption; a captioned table often has
+    dose-only columns whose drug is named in the caption."""
+    labels = column_labels(rows[:header_rows(rows)])[1:]
+    return bool(labels) and sum(not _names_something(lab) for lab in labels) > len(labels) / 2
 
 
 # ---------------------------------------------------------------- 5. render

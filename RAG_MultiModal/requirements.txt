@@ -22,6 +22,9 @@ milvus-lite>=3.2.1
 
 # Local vision-language model (Qwen3-VL) on CPU
 torch
+# Qwen3-VL's processor needs it. Install the CPU build so pip keeps the CPU torch:
+#   pip install torchvision --index-url https://download.pytorch.org/whl/cpu
+torchvision
 transformers>=4.57
 accelerate
 pillow

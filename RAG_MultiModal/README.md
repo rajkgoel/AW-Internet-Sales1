@@ -4,16 +4,16 @@ Ask questions about FDA prescribing information ("What is the JANUVIA dose in se
 renal impairment?") and get answers that cite the drug, page and label section.
 Labels are public PDFs from [DailyMed](https://dailymed.nlm.nih.gov/).
 
-Everything runs locally on CPU: bge-small embeddings, Milvus Lite and a small
-Qwen3-VL vision-language model.
+Everything runs locally on CPU: bge-small embeddings, Milvus Lite, a small
+Qwen3-VL vision-language model and CLIP for picture search (see [Models](#models)).
 
 ## Milestones
 
 | # | Milestone | Status |
 |---|---|---|
-| 1 | Text RAG: parse PDFs into section-aware chunks, embed, retrieve, answer with citations | Retrieval done; answers wait on the model download (see below) |
+| 1 | Text RAG: parse PDFs into section-aware chunks, embed, retrieve, answer with citations | Done: retrieval, and answers with Qwen3-VL on CPU |
 | 2 | Tables: extract tables, store as markdown and summaries | Done: table chunks (markdown + row sentences); tables the detector garbles stay text |
-| 3 | Images: caption figures with the VLM, CLIP-embed page images, pass page images at answer time | In progress: figures found, cropped and placed; captioned ones are chunks. VLM descriptions, CLIP and image answers wait on model access |
+| 3 | Images: caption figures with the VLM, CLIP-embed page images, pass page images at answer time | In progress: figures found, cropped and placed; captioned ones are chunks; misread tables cropped. Models now available; next: image answers, VLM descriptions, CLIP search |
 | 4 | Hybrid keyword + vector search, metadata filters, re-ranking | |
 | 5 | Evaluation: ~50 Q/A pairs, retrieval hit rate and answer correctness in Opik | |
 | 6 | Stretch: role-based filtering, incremental ingestion | |
@@ -29,12 +29,35 @@ From this folder, using the workspace venv:
 
 ```powershell
 ..\.venv\Scripts\python.exe -m pip install -r requirements.txt
-..\.venv\Scripts\python.exe -m pharmalens.download   # 10 label PDFs -> data/pdfs
+..\.venv\Scripts\python.exe -m pharmalens.models     # model files -> Hugging Face cache (once, ~5 GB)
+..\.venv\Scripts\python.exe -m pharmalens.download   # label PDFs -> data/pdfs
 ..\.venv\Scripts\python.exe -m pharmalens.index      # parse, embed, store -> data/pharmalens.db
 ..\.venv\Scripts\python.exe -m pharmalens.rag "What is the recommended dose of JANUVIA in severe renal impairment?"
 ```
 
 Or open [PharmaLens.ipynb](PharmaLens.ipynb).
+
+## Models
+
+Models are files, not pip packages. `requirements.txt` installs the code that runs
+them (`transformers`, `torch`, `torchvision`); `python -m pharmalens.models` downloads
+the files once into the Hugging Face cache (`%USERPROFILE%\.cache\huggingface\hub`).
+After that, set `HF_HUB_OFFLINE=1` and nothing is fetched again.
+
+| Name | Model | Size | Used for | Setting (override) |
+|---|---|---|---|---|
+| `embed` | `BAAI/bge-small-en-v1.5` | ~130 MB | text embeddings for search (384-dim) | `EMBED_MODEL` |
+| `vlm` | `Qwen/Qwen3-VL-2B-Instruct` | ~4.3 GB | answers; figure and table-image descriptions | `VLM_MODEL` (`PHARMALENS_VLM`) |
+| `clip` | `openai/clip-vit-base-patch32` | ~600 MB | picture search: images and questions in one vector space | `CLIP_MODEL` (`PHARMALENS_CLIP`) |
+
+```powershell
+..\.venv\Scripts\python.exe -m pharmalens.models --check    # what is cached
+..\.venv\Scripts\python.exe -m pharmalens.models vlm clip   # only some models
+```
+
+The override variables also take a local folder holding a model's files; such a
+model is not downloaded. On CPU, one answer takes about 40 s to generate (plus
+about 10 s to load the model the first time).
 
 ## Tests
 
@@ -103,19 +126,21 @@ the index. In Python: `query_pictures`, `list_pictures`, `all_pictures`, `show`.
 
 ## Model access on the IPD network
 
-The corporate proxy blocks huggingface.co, so models cannot be downloaded there.
-`BAAI/bge-small-en-v1.5` was already in the local cache, so retrieval works when
-`HF_HUB_OFFLINE=1` is set. The answer model needs one of these:
+The corporate proxy has blocked huggingface.co at times; downloads worked again in
+January 2027. If `pharmalens.models` fails with a proxy error, either:
 
-- Run the project on a network where Hugging Face is allowed.
-- Ask IT for approved access to the model, then point `PHARMALENS_VLM` at the
-  folder that holds its files.
+- run it on a network where Hugging Face is allowed, or
+- ask IT for approved access or the model files, then point `PHARMALENS_VLM` /
+  `PHARMALENS_CLIP` at the folder that holds them.
+
+Do not use unofficial mirrors. Once the files are cached, nothing needs the network.
 
 ## Layout
 
 ```
 pharmalens/
   config.py     paths, models, drug list
+  models.py     download / check the model files (embed, vlm, clip)
   download.py   DailyMed API -> PDFs + manifest.json
   parse.py      generic PDF -> chunks with doc / page / full heading path
   profiles.py   document-type specifics (FDA label landmarks); add a profile for new doc types

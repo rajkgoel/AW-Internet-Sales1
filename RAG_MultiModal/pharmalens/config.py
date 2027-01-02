@@ -20,6 +20,10 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 VLM_MODEL = os.environ.get("PHARMALENS_VLM", "Qwen/Qwen3-VL-2B-Instruct")
 MAX_NEW_TOKENS = 400
 
+# Image-text embedder for picture search (milestone 3): images and questions share
+# one vector space. PHARMALENS_CLIP may name a Hub id or a local folder.
+CLIP_MODEL = os.environ.get("PHARMALENS_CLIP", "openai/clip-vit-base-patch32")
+
 # --- Parsing / chunking / retrieval ---------------------------------------
 PARSE_PROFILE = "fda_label"   # a profile name from profiles.py; "generic" for other documents
 CHUNK_CHARS = 1200

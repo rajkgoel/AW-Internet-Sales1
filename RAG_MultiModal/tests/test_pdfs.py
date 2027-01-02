@@ -254,3 +254,18 @@ def test_uncaptioned_figures_are_listed_but_not_chunked():
 def test_table_with_merged_columns_is_left_as_text():
     # MOUNJARO Table 5: four drug arms collapsed into one column by the detector.
     assert not [c.id for c in tables_of("MOUNJARO") if c.text.startswith("Table 5:")]
+
+
+def test_rejected_table_with_merged_columns_is_cropped_for_later():
+    chunks("MOUNJARO")                       # parsing writes the crops and the list
+    listed = json.loads((config.TABLE_CACHE_DIR / "MOUNJARO" / "rejected.json").read_text(encoding="utf-8"))
+    t5 = [t for t in listed if t["caption"].startswith("Table 5")]
+    assert t5, [t["caption"] for t in listed]
+    assert any("merged columns" in r for r in t5[0]["reasons"])
+    assert t5[0]["section"].startswith("Full Prescribing Information")
+    assert t5[0]["images"] and all((config.DATA_DIR / p).exists() for p in t5[0]["images"])
+    # Its uncaptioned rest on page 25 belongs to it, not to an entry of its own.
+    assert t5[0]["pages"] == [24, 25] and len(t5[0]["images"]) == 2
+    assert not [t for t in listed if t["pages"][0] == 25 and not t["caption"]]
+    # Frames and one-column pieces are not tables, so they are never listed.
+    assert not [t for t in listed if any("frame" in r or "single column" in r for r in t["reasons"])]

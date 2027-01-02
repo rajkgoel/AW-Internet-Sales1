@@ -29,6 +29,7 @@ import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pymupdf
 
@@ -402,6 +403,59 @@ def find_tables(pdf, walked: list, profile: Profile) -> tuple[list[tables.Table]
     return accepted, rejected
 
 
+def save_rejected_tables(pdf, rejected: list[tuple]) -> list[dict]:
+    """Crop the rejected tables worth reading as pictures (see tables.worth_cropping).
+
+    Their text stays in the text chunks; the crops wait for a vision model. Writes
+    data/tables/<file>/p{page}_y{y}_x{x}.png for every piece of such a table, and
+    data/tables/<file>/rejected.json listing them. Returns that list.
+
+    A piece on the next page with no caption of its own (tables.rejected_continues)
+    is added to the table before it: one entry, its pages and images in order.
+    """
+    out_dir = config.TABLE_CACHE_DIR / Path(pdf.name).stem
+    listed = []
+    last = None                      # (table, entry) of the last listed table
+    for t, issues in rejected:
+        if not tables.worth_cropping(t, issues):
+            last = None              # something else in between: no continuation
+            continue
+        images = []
+        areas = t.areas or [(t.page, t.bbox)]
+        for page, box in areas:
+            path = out_dir / f"p{page}_y{int(box[1])}_x{int(box[0])}.png"
+            figures.crop(pdf, page, box, path, config.FIGURE_DPI, margin=4)
+            try:
+                images.append(path.relative_to(config.DATA_DIR).as_posix())
+            except ValueError:
+                images.append(path.as_posix())
+        if last and tables.rejected_continues(last[0], t):
+            prev, entry = last
+            entry["pages"] = sorted(set(entry["pages"]) | {p for p, _b in areas})
+            entry["reasons"] += [i for i in issues if i not in entry["reasons"]]
+            entry["images"] += images
+            # Later pieces continue from this one.
+            last = (SimpleNamespace(areas=prev.areas + areas, lines_below=t.lines_below,
+                                    section=prev.section), entry)
+            continue
+        sec = t.section
+        entry = {
+            "pages": sorted({p for p, _b in areas}),
+            "caption": t.caption,
+            "section": sec.path if sec else "",
+            "part": sec.part if sec else "",
+            "reasons": list(issues),
+            "images": images,
+        }
+        listed.append(entry)
+        last = (t, entry)
+    manifest = out_dir / "rejected.json"
+    if listed or manifest.exists():
+        out_dir.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps(listed, indent=1, ensure_ascii=False), encoding="utf-8")
+    return listed
+
+
 def _content_pages(walked: list, ok) -> list[int]:
     return sorted({pno for pno, line, _k, sec in walked if line.text.strip() and ok(sec)})
 
@@ -477,6 +531,8 @@ def parse_pdf(path, doc_id: str, source: str = "", profile: str | Profile = "gen
 
     use_tables = profile.tables and (config.FIND_TABLES if use_tables is None else use_tables)
     accepted, rejected = find_tables(pdf, walked, profile) if use_tables else ([], [])
+    if use_tables:
+        save_rejected_tables(pdf, rejected)
     use_figures = profile.figures and (config.FIND_FIGURES if use_figures is None else use_figures)
     table_boxes: dict[int, list] = {}
     for t in accepted + [t for t, _why in rejected]:

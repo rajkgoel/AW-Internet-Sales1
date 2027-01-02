@@ -271,6 +271,31 @@ def problems(t: Table) -> list[str]:
     return issues
 
 
+# Rejections whose table is real and readable as a picture: the detector merged its
+# columns, or its header is on another page. Frames, single columns and empty grids
+# are not tables at all, so they are not kept as images.
+CROP_REASONS = ("merged columns", "column labels are fragments")
+NOT_A_TABLE = ("frame around text", "single column", "mostly empty")
+
+
+def worth_cropping(t: Table, issues: list[str]) -> bool:
+    """Should a rejected table be saved as an image for a vision model to read later?"""
+    return (len(t.rows) >= 2
+            and any(r in i for i in issues for r in CROP_REASONS)
+            and not any(r in i for i in issues for r in NOT_A_TABLE))
+
+
+def rejected_continues(prev: Table, t: Table, max_gap_lines: int = 3) -> bool:
+    """Is rejected table `t` the next-page part of rejected table `prev`?
+
+    Like merge_continuations, but without the same-columns check: the columns are
+    what the detector got wrong, so they rarely match.
+    """
+    return (t.page == prev.areas[-1][0] + 1 and not t.own_caption
+            and prev.lines_below <= max_gap_lines and t.lines_above <= max_gap_lines
+            and prev.section == t.section)
+
+
 UNIT_WORDS = {"mg", "mcg", "ml", "bid", "tid", "qid", "qd", "iu", "kg", "dl", "and", "the"}
 
 

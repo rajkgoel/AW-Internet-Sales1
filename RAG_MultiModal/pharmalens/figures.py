@@ -192,11 +192,19 @@ def citing_sentences(number: str, text: str, limit: int = MAX_CITING_CHARS) -> l
 
 # ---------------------------------------------------------------- 4-5. crop, describe, chunk text
 
-def save_crop(pdf, fig: Figure, path: Path, dpi: int) -> None:
-    """Write the figure's area as a PNG (skipped if it exists)."""
+def crop(pdf, page: int, bbox, path: Path, dpi: int, margin: float = 0.0) -> None:
+    """Write an area of a 1-based page as a PNG (skipped if it exists)."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        pdf[fig.page - 1].get_pixmap(clip=fig.bbox, dpi=dpi).save(path)
+        rect = pdf[page - 1].rect
+        clip = (max(rect.x0, bbox[0] - margin), max(rect.y0, bbox[1] - margin),
+                min(rect.x1, bbox[2] + margin), min(rect.y1, bbox[3] + margin))
+        pdf[page - 1].get_pixmap(clip=clip, dpi=dpi).save(path)
+
+
+def save_crop(pdf, fig: Figure, path: Path, dpi: int) -> None:
+    """Write the figure's area as a PNG (skipped if it exists)."""
+    crop(pdf, fig.page, fig.bbox, path, dpi)
 
 
 PROMPT = ("Describe this figure from a drug label for someone who cannot see it. "

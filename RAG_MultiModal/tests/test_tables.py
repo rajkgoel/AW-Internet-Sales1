@@ -6,7 +6,8 @@ on real labels in the milestone 2 survey (None = a cell covered by a spanning ce
 from pharmalens.parse import Section
 from pharmalens.tables import (Table, assign_words, column_labels, find_caption, header_like, header_rows,
                                is_header_piece, join_split_header, merge_continuations, problems, render,
-                               row_sentences, short_caption, stacked_cells, strip_shared_prefix)
+                               row_sentences, short_caption, stacked_cells, strip_shared_prefix,
+                               rejected_continues, worth_cropping)
 
 S61 = Section("Full Prescribing Information > 6 ADVERSE REACTIONS > 6.1 Clinical Trials Experience",
               "Full Prescribing Information", "6.1", "6")
@@ -248,6 +249,44 @@ def test_wrapped_values_are_not_mistaken_for_stacked_ones():
             ["N", "N = 364\n\u2020", "23\n(5.2)"],
             ["Per-protocol", "53/374\n(14.2%)", "-7.0% to\n+3.1%"]]   # LANTUS Table 13: n/N and a CI range
     assert stacked_cells(rows) == 0
+
+
+def test_rejected_table_with_merged_columns_is_worth_cropping():
+    rows = [["Modified Intent-to-Treat (mITT)\nPopulation (N)a", "468 470 469 469"],
+            ["Baseline (mean)", "8.3 8.3 8.3 8.3"],
+            ["Change at Week 40", "-1.9 -2.0 -2.2 -2.3"]]
+    t = table(rows, caption="Table 5: Results at Week 40")
+    assert worth_cropping(t, problems(t))
+
+
+def test_headerless_continuation_is_worth_cropping():
+    assert worth_cropping(table(AE), ["no caption and the column labels are fragments (header probably on another page)"])
+
+
+def test_non_tables_are_not_worth_cropping():
+    t = table(AE)
+    assert not worth_cropping(t, ["a 900-character cell: a frame around text, not a table"])
+    assert not worth_cropping(t, ["single column", "merged columns (several values stacked in one cell)"])
+    assert not worth_cropping(t, ["mostly empty (30% filled)"])
+    assert not worth_cropping(table([["468 470 469"]]), ["fewer than 2 rows", "merged columns"])
+
+
+def test_uncaptioned_next_page_piece_continues_a_rejected_table():
+    # MOUNJARO Table 5 (p24, merged columns) and its rest at the top of p25, whose
+    # columns were split differently: still the same table.
+    t5 = table([["", "468 470 469 469"], ["Baseline (mean)", "8.3 8.3 8.3 8.3"]],
+               page=24, caption="Table 5: Results at Week 40", below=0)
+    rest = table([["Body weight", "-5.7", "-7.6"], ["Change", "-1.9", "-2.0"]], page=25, above=1)
+    assert rejected_continues(t5, rest)
+
+
+def test_rejected_table_is_not_continued_by_a_captioned_distant_or_other_section_piece():
+    t5 = table([["", "468 470"], ["Baseline", "8.3 8.3"]], page=24, caption="Table 5: Results", below=0)
+    assert not rejected_continues(t5, table(AE, page=25, caption="Table 6: Results"))   # own caption
+    assert not rejected_continues(t5, table(AE, page=26))                              # not the next page
+    assert not rejected_continues(t5, table(AE, page=25, above=8))                     # text in between
+    other = Section("Full Prescribing Information > 14 CLINICAL STUDIES", "Full Prescribing Information", "14", "14")
+    assert not rejected_continues(t5, table(AE, page=25, section=other))
 
 
 def test_a_frame_around_a_page_of_text_is_rejected():

@@ -56,6 +56,13 @@ Rebuild the index after parser changes before running the retrieval tests.
 Table detection is slow (about 1 s a page) the first time; results are cached in
 `data/tables/`, one file per PDF. Set `FIND_TABLES = False` in config.py for text only.
 
+Rejected tables keep their text in the text chunks. Those that are real tables the
+detector misread (merged columns, or a header on another page) are also cropped to
+`data/tables/<label>/`, listed in `rejected.json` with caption, section, reasons and
+image paths, ready for the vision model. Frames, one-column and empty grids are not.
+An uncaptioned piece at the top of the next page joins the table before it, so one
+entry holds all of a table's pages and crops in order.
+
 Figures are cropped to `data/figures/<label>/`, with a `figures.json` listing every
 figure's page, section and caption. Figures with a "Figure N" caption become chunks
 (`kind="figure"`, crop path in `image`). To describe figures with the vision model
